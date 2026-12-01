@@ -16,7 +16,7 @@ const money=(n:unknown)=>new Intl.NumberFormat('en-IN',{style:'currency',currenc
 const date=(d:Date)=>d.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric',timeZone:'Asia/Kolkata'});
 const render=(s:string,v:Record<string,string>)=>s.replace(/\{\{\s*(\w+)\s*\}\}/g,(_,k:string)=>v[k]??`{{${k}}}`);
 function brandValues(company:Awaited<ReturnType<typeof prisma.companySetting.findFirst>>){
- let logo_url='';try{const url=new URL(company?.logoUrl||'',env.API_URL);if(company?.logoUrl&&url.protocol==='https:')logo_url=url.href;}catch{}
+ let logo_url='';try{const url=new URL(company?.logoUrl||'',env.PUBLIC_ASSET_URL);if(company?.logoUrl&&url.protocol==='https:')logo_url=url.href;}catch{}
  return {company_name:company?.companyName||'EduBridge ERP',company_email:company?.email||'',company_phone:company?.phone||'',company_website:company?.website||'',logo_url,primary_color:/^#[0-9a-f]{6}$/i.test(company?.primaryColor||'')?company!.primaryColor:'#1D4ED8'};
 }
 async function sampleValues(){return {...brandValues(await prisma.companySetting.findFirst({orderBy:{id:'asc'}})),client_name:'Sample Institution',client_email:'sample@example.com',invoice_number:'EB-INV-DEMO',invoice_date:'01 Dec 2026',due_date:'15 Dec 2026',invoice_amount:'₹12,000.00',paid_amount:'₹2,000.00',outstanding_amount:'₹10,000.00'};}
@@ -30,7 +30,7 @@ async function context(id:number){
 function branded(c:NonNullable<Awaited<ReturnType<typeof context>>>,body:string){
  const {company,values:v}=c;
  const color=/^#[0-9a-f]{6}$/i.test(company?.primaryColor||'')?company!.primaryColor:'#1D4ED8';
- let logo=''; try{const u=new URL(company?.logoUrl||'',env.API_URL);if(company?.logoUrl&&u.protocol==='https:')logo=`<img src="${esc(u.href)}" alt="" width="120" style="max-height:70px;object-fit:contain">`;}catch{/* no logo */}
+ let logo=''; try{const u=new URL(company?.logoUrl||'',env.PUBLIC_ASSET_URL);if(company?.logoUrl&&u.protocol==='https:')logo=`<img src="${esc(u.href)}" alt="" width="120" style="max-height:70px;object-fit:contain">`;}catch{/* no logo */}
  const rows=[['Invoice number',v.invoice_number],['Invoice date',v.invoice_date],['Due date',v.due_date],['Invoice amount',v.invoice_amount],['Outstanding',v.outstanding_amount]];
  return `<div style="background:#f1f5f9;padding:24px;font-family:Arial,sans-serif;color:#172033"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;margin:auto;background:white;border:1px solid #e2e8f0"><tr><td style="padding:24px;background:${color};color:white">${logo}<h2 style="margin:8px 0">${esc(v.company_name)}</h2><p style="margin:0">Invoice notification</p></td></tr><tr><td style="padding:28px;line-height:1.65"><h2>Your invoice is ready</h2><p>${esc(body).replace(/\n/g,'<br>')}</p><table width="100%" cellpadding="9" cellspacing="0" style="background:#f8fafc">${rows.map(([k,x])=>`<tr><td>${esc(k)}</td><td align="right"><strong>${esc(x)}</strong></td></tr>`).join('')}</table><p>Invoice PDF attached.</p></td></tr><tr><td style="padding:20px;background:#e2e8f0;font-size:13px">${esc(v.company_name)}<br>${esc(company?.website)}<br>${esc(company?.email)}</td></tr></table></div>`;
 }
@@ -40,8 +40,8 @@ export default async function invoiceEmailRoutes(app:FastifyInstance){
  app.post('/email-templates/logo',async(req,reply)=>{
   if(!['admin','superadmin'].includes(req.user.role))return reply.code(403).send({message:'Forbidden'});
   try {
-   const origin=new URL(env.API_URL);
-   if(origin.protocol!=='https:')return reply.code(400).send({message:'Configure API_URL as the public HTTPS backend URL before uploading email logos.'});
+   const origin=new URL(env.PUBLIC_ASSET_URL);
+   if(origin.protocol!=='https:')return reply.code(400).send({message:'Configure PUBLIC_ASSET_URL as the public HTTPS backend URL before uploading email logos.'});
    const file=await req.file({limits:{fileSize:2*1024*1024,files:1}});
    if(!file)return reply.code(400).send({message:'Select a PNG or JPEG logo.'});
    const buffer=await file.toBuffer();
