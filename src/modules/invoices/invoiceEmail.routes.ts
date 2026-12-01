@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../../config/prisma.js';
@@ -34,6 +37,25 @@ function branded(c:NonNullable<Awaited<ReturnType<typeof context>>>,body:string)
 export default async function invoiceEmailRoutes(app:FastifyInstance){
  app.addHook('preHandler',app.authenticate);
  app.addHook('preHandler',async(req,reply)=>{if(!['admin','superadmin','accounts'].includes(req.user.role))return reply.code(403).send({message:'Forbidden'});});
+ app.post('/email-templates/logo',async(req,reply)=>{
+  if(!['admin','superadmin'].includes(req.user.role))return reply.code(403).send({message:'Forbidden'});
+  try {
+   const origin=new URL(env.API_URL);
+   if(origin.protocol!=='https:')return reply.code(400).send({message:'Configure API_URL as the public HTTPS backend URL before uploading email logos.'});
+   const file=await req.file({limits:{fileSize:2*1024*1024,files:1}});
+   if(!file)return reply.code(400).send({message:'Select a PNG or JPEG logo.'});
+   const buffer=await file.toBuffer();
+   if(file.file.truncated||buffer.length>2*1024*1024)return reply.code(400).send({message:'Logo must be at most 2 MB.'});
+   const png=file.mimetype==='image/png'&&buffer.length>24&&buffer.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))&&buffer.toString('ascii',12,16)==='IHDR';
+   const jpeg=file.mimetype==='image/jpeg'&&buffer.length>4&&buffer[0]===255&&buffer[1]===216&&buffer[2]===255&&buffer[buffer.length-2]===255&&buffer[buffer.length-1]===217;
+   if(!png&&!jpeg)return reply.code(400).send({message:'Only PNG and JPEG logos are supported.'});
+   const name=`email-logo-${randomUUID()}.${png?'png':'jpg'}`;
+   const dir=path.join(process.cwd(),'uploads','branding');
+   await fs.mkdir(dir,{recursive:true});
+   await fs.writeFile(path.join(dir,name),buffer,{flag:'wx'});
+   return {data:{logoUrl:new URL(`/uploads/branding/${name}`,origin).href}};
+  }catch{req.log.warn('Email template logo upload failed');return reply.code(400).send({message:'Logo upload failed. Select a PNG or JPEG under 2 MB.'});}
+ });
  app.get('/email-templates',async()=>({data:[defaults,...await prisma.emailTemplate.findMany({orderBy:{id:'desc'}})]}));
  app.post('/email-templates',async(req,reply)=>{if(req.user.role==='accounts')return reply.code(403).send({message:'Forbidden'});const p=schema.safeParse(req.body);if(!p.success)return reply.code(400).send({message:'Invalid template'});const data={...p.data,defaultInvoice:p.data.active&&p.data.category==='invoice'&&p.data.defaultInvoice};return {data:await prisma.$transaction(async tx=>{if(data.defaultInvoice)await tx.emailTemplate.updateMany({where:{defaultInvoice:true},data:{defaultInvoice:false}});return tx.emailTemplate.create({data});})};});
  app.put<{Params:{id:string}}>('/email-templates/:id',async(req,reply)=>{if(req.user.role==='accounts')return reply.code(403).send({message:'Forbidden'});const p=schema.safeParse(req.body);const id=Number(req.params.id);if(!p.success||!Number.isSafeInteger(id)||id<1)return reply.code(400).send({message:'Invalid template'});const data={...p.data,defaultInvoice:p.data.active&&p.data.category==='invoice'&&p.data.defaultInvoice};const result=await prisma.$transaction(async tx=>{const result=await tx.emailTemplate.updateMany({where:{id},data});if(result.count&&data.defaultInvoice)await tx.emailTemplate.updateMany({where:{defaultInvoice:true,id:{not:id}},data:{defaultInvoice:false}});return result;});if(!result.count)return reply.code(404).send({message:'Template not found'});return {success:true};});
