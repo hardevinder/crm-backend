@@ -1,3 +1,4 @@
+import { receiptSample } from '../payments/receiptTemplate.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import { createInvoicePdfBuffer } from './invoicePdf.controller.js';
 import { sendCrmEmail } from '../settings/smtp.service.js';
 import { renderHtml, starterHtml, subjectLine } from './emailHtml.js';
 const defaults = { id: 0, name: 'Professional Invoice', category: 'invoice', active: true, subject: 'Invoice {{invoice_number}} | {{company_name}}', body: starterHtml, format:'html', logoUrl:null, defaultInvoice:false };
-const schema = z.object({name:z.string().trim().min(1).max(191),category:z.enum(['invoice','accounts','marketing','sales']),subject:z.string().trim().min(1).max(191).regex(/^[^\r\n]+$/),body:z.string().trim().min(1).max(100000),active:z.boolean(),format:z.enum(['text','html']).default('text'),logoUrl:z.string().max(1000).refine(x=>!x||/^https:\/\//i.test(x)).nullable().optional(),defaultInvoice:z.boolean().default(false)});
+const schema = z.object({name:z.string().trim().min(1).max(191),category:z.enum(['invoice','accounts','marketing','sales','payment_receipt']),subject:z.string().trim().min(1).max(191).regex(/^[^\r\n]+$/),body:z.string().trim().min(1).max(100000),active:z.boolean(),format:z.enum(['text','html']).default('text'),logoUrl:z.string().max(1000).refine(x=>!x||/^https:\/\//i.test(x)).nullable().optional(),defaultInvoice:z.boolean().default(false)});
 const sendSchema=z.object({templateId:z.number().int().nonnegative(),to:z.string().email().max(191),subject:z.string().trim().min(1).max(191).regex(/^[^\r\n]+$/),body:z.string().trim().min(1).max(100000)});
 const esc=(x:unknown)=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]||c));
 const money=(n:unknown)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(Number(n));
@@ -19,7 +20,7 @@ function brandValues(company:Awaited<ReturnType<typeof prisma.companySetting.fin
  let logo_url='';try{const url=new URL(company?.logoUrl||'',env.PUBLIC_ASSET_URL);if(company?.logoUrl&&url.protocol==='https:')logo_url=url.href;}catch{}
  return {company_name:company?.companyName||'EduBridge ERP',company_email:company?.email||'',company_phone:company?.phone||'',company_website:company?.website||'',logo_url,primary_color:/^#[0-9a-f]{6}$/i.test(company?.primaryColor||'')?company!.primaryColor:'#1D4ED8'};
 }
-async function sampleValues(){return {...brandValues(await prisma.companySetting.findFirst({orderBy:{id:'asc'}})),client_name:'Sample Institution',client_email:'sample@example.com',invoice_number:'EB-INV-DEMO',invoice_date:'01 Dec 2026',due_date:'15 Dec 2026',invoice_amount:'₹12,000.00',paid_amount:'₹2,000.00',outstanding_amount:'₹10,000.00'};}
+async function sampleValues(){return {...receiptSample,...brandValues(await prisma.companySetting.findFirst({orderBy:{id:'asc'}})),client_name:'Sample Institution',client_email:'sample@example.com',invoice_number:'EB-INV-DEMO',invoice_date:'01 Dec 2026',due_date:'15 Dec 2026',invoice_amount:'₹12,000.00',paid_amount:'₹2,000.00',outstanding_amount:'₹10,000.00'};}
 async function context(id:number){
  const invoice=await prisma.clientInvoice.findUnique({where:{id},include:{client:true,subscription:true,payments:{orderBy:{paymentDate:'asc'}}}});
  if(!invoice)return null;

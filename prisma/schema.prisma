@@ -865,3 +865,16 @@ model InvoiceEmailHistory {
   createdAt DateTime @default(now())
   @@index([invoiceId])
 }
+
+model ReceiptEmailHistory {
+  id Int @id @default(autoincrement())
+  paymentId Int
+  recipient String
+  subject String
+  templateName String
+  sentBy Int
+  status String
+  error String?
+  createdAt DateTime @default(now())
+  @@index([paymentId])
+}
