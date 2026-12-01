@@ -824,6 +824,10 @@ model LeadWhatsappMessage {
 }
 
 model SmtpSettings {
+  provider          String @default("SMTP")
+  graphTenantId     String @default("")
+  graphClientId     String @default("")
+  graphSecret       String? @db.Text
   id                Int     @id
   host              String
   port              Int
