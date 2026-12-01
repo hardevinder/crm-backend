@@ -49,7 +49,7 @@ export async function createManualPayment(
 
   const amount = Number(body.amount);
 
-  if (!Number.isFinite(amount) || amount <= 0) {
+  if (!Number.isFinite(amount) || amount <= 0 || Math.abs(amount*100-Math.round(amount*100))>0.000001) {
     return reply.code(400).send({
       success: false,
       message: "Valid payment amount is required",
@@ -93,6 +93,8 @@ export async function createManualPayment(
   const newStatus = getInvoiceStatus(totalAmount, newPaidAmount);
 
   const result = await prisma.$transaction(async (tx) => {
+    const guard = await tx.clientInvoice.updateMany({where:{id:invoice.id,paidAmount:invoice.paidAmount,balanceAmount:invoice.balanceAmount,status:invoice.status},data:{paidAmount:newPaidAmount.toFixed(2),balanceAmount:newBalanceAmount.toFixed(2),status:newStatus}});
+    if(guard.count!==1)throw new Error("PAYMENT_CONFLICT");
     const payment = await tx.clientPayment.create({
       data: {
         clientId: invoice.clientId,
@@ -111,13 +113,8 @@ export async function createManualPayment(
       },
     });
 
-    const updatedInvoice = await tx.clientInvoice.update({
+    const updatedInvoice = await tx.clientInvoice.findUniqueOrThrow({
       where: { id: invoice.id },
-      data: {
-        paidAmount: newPaidAmount.toFixed(2),
-        balanceAmount: newBalanceAmount.toFixed(2),
-        status: newStatus,
-      },
       include: {
         client: true,
         subscription: true,
@@ -129,7 +126,8 @@ export async function createManualPayment(
       payment,
       invoice: updatedInvoice,
     };
-  });
+  }).catch((e:unknown)=>{if((e as Error).message==="PAYMENT_CONFLICT"||(e as {code?:string}).code==="P2034")return null;throw e;});
+  if(!result)return reply.code(409).send({message:"Invoice changed. Refresh before recording payment."});
 
   return reply.code(201).send({
     success: true,
@@ -164,6 +162,7 @@ export async function getPayments(request: FastifyRequest, reply: FastifyReply) 
     include: {
       client: true,
       invoice: true,
+      refunds: { select: {amount:true} },
     },
     orderBy: {
       paymentDate: "desc",
