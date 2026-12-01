@@ -822,3 +822,16 @@ model LeadWhatsappMessage {
   @@index([messageType])
   @@map("lead_whatsapp_messages")
 }
+
+model SmtpSettings {
+  id                Int     @id
+  host              String
+  port              Int
+  encryption        String
+  username          String
+  encryptedPassword String  @db.Text
+  senderName        String
+  senderEmail       String
+  replyTo           String  @default("")
+  enabled           Boolean @default(false)
+}
