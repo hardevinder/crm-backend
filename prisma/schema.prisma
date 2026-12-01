@@ -854,6 +854,7 @@ model EmailTemplate {
   updatedAt DateTime @updatedAt
 }
 model InvoiceEmailHistory {
+  kind String @default("invoice")
   id Int @id @default(autoincrement())
   invoiceId Int
   recipient String
