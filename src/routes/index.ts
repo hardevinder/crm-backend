@@ -1,3 +1,4 @@
+import invoiceEmailRoutes from "../modules/invoices/invoiceEmail.routes.js";
 import type { FastifyInstance } from "fastify";
 import authRoutes from "../modules/auth/auth.routes.js";
 import clientRoutes from "../modules/clients/client.routes.js";
@@ -12,6 +13,7 @@ export default async function routes(app: FastifyInstance) {
   app.register(authRoutes, { prefix: "/auth" });
   app.register(clientRoutes, { prefix: "/crm/clients" });
   app.register(subscriptionRoutes, { prefix: "/crm/subscriptions" });
+  app.register(invoiceEmailRoutes, { prefix: "/crm" });
   app.register(invoiceRoutes, { prefix: "/crm/invoices" });
   app.register(paymentRoutes, { prefix: "/crm/payments" });
   app.register(companySettingsRoutes, { prefix: "/crm/settings" });

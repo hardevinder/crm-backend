@@ -201,7 +201,7 @@ async function getInvoiceByShareToken(token: string) {
   });
 }
 
-async function createInvoicePdfBuffer(invoice: any) {
+export async function createInvoicePdfBuffer(invoice: any) {
   const companyRecord = await getCompanySetting();
   const company = prepareCompanyForInvoice(companyRecord);
 

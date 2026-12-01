@@ -839,3 +839,29 @@ model SmtpSettings {
   replyTo           String  @default("")
   enabled           Boolean @default(false)
 }
+
+model EmailTemplate {
+  id Int @id @default(autoincrement())
+  name String
+  category String @default("invoice")
+  subject String
+  body String @db.LongText
+  format String @default("text")
+  logoUrl String? @db.VarChar(1000)
+  defaultInvoice Boolean @default(false)
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+model InvoiceEmailHistory {
+  id Int @id @default(autoincrement())
+  invoiceId Int
+  recipient String
+  subject String
+  templateName String
+  sentBy Int
+  status String
+  error String?
+  createdAt DateTime @default(now())
+  @@index([invoiceId])
+}

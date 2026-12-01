@@ -45,11 +45,12 @@ async function graphToken(settings: Settings): Promise<string> {
   if (!data.access_token) throw new Error('GRAPH_TOKEN_MISSING');
   return data.access_token;
 }
-async function graphSend(settings: Settings, to: string, subject: string, text: string, html?: string) {
+export type EmailAttachment = { filename: string; content: Buffer };
+async function graphSend(settings: Settings, to: string, subject: string, text: string, html?: string, attachment?: EmailAttachment) {
   const token = await graphToken(settings);
   const response = await fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(settings.senderEmail)}/sendMail`, {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message: { subject, body: { contentType: html ? 'HTML' : 'Text', content: html || text }, toRecipients: [{ emailAddress: { address: to } }], ...(settings.replyTo ? { replyTo: [{ emailAddress: { address: settings.replyTo } }] } : {}) }, saveToSentItems: true }),
+    body: JSON.stringify({ message: { subject, body: { contentType: html ? 'HTML' : 'Text', content: html || text }, toRecipients: [{ emailAddress: { address: to } }], ...(attachment ? { attachments: [{ "@odata.type": "#microsoft.graph.fileAttachment", name: attachment.filename, contentType: "application/pdf", contentBytes: attachment.content.toString("base64") }] } : {}), ...(settings.replyTo ? { replyTo: [{ emailAddress: { address: settings.replyTo } }] } : {}) }, saveToSentItems: true }),
     signal: AbortSignal.timeout(20000),
   });
   if (response.status !== 202) throw new Error(`GRAPH_SEND_HTTP_${response.status}`);
@@ -61,12 +62,13 @@ export async function verifyEmailProvider() {
   const { transport } = await smtpTransport(true);
   try { await transport.verify(); return 'SMTP connection verified.'; } finally { transport.close(); }
 }
-export async function sendCrmEmail(to: string, subject: string, text: string, test = false, html?: string) {
+export async function sendCrmEmail(to: string, subject: string, text: string, test = false, html?: string, attachment?: EmailAttachment) {
   const saved = await prisma.smtpSettings.findUnique({ where: { id: 1 } });
   if (!saved || (!test && !saved.enabled)) throw new Error('Email is not configured or enabled');
-  if (saved.provider === 'GRAPH') return graphSend(saved, to, subject, text, html);
+  if (attachment && attachment.content.length > 2500000) throw new Error("ATTACHMENT_TOO_LARGE");
+  if (saved.provider === 'GRAPH') return graphSend(saved, to, subject, text, html, attachment);
   const { transport, settings } = await smtpTransport(test);
   try {
-    return await transport.sendMail({ from: { name: settings.senderName, address: settings.senderEmail }, to, subject, text, html, replyTo: settings.replyTo || undefined });
+    return await transport.sendMail({ from: { name: settings.senderName, address: settings.senderEmail }, to, subject, text, html, ...(attachment ? { attachments: [{ ...attachment, contentType: "application/pdf" }] } : {}), replyTo: settings.replyTo || undefined });
   } finally { transport.close(); }
 }
