@@ -151,6 +151,7 @@ async function findRelatedOutboundMessage(params: {
 function buildLeadWhere(filters?: CampaignLeadFilter): Prisma.LeadSchoolWhereInput {
   const where: Prisma.LeadSchoolWhereInput = {
     deletedAt: null,
+    institutionGroup: "SCHOOL",
   };
 
   const and: Prisma.LeadSchoolWhereInput[] = [];

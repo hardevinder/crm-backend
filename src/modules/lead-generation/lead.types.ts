@@ -12,6 +12,13 @@ export type LeadContactInput = {
 
 export type CreateLeadBody = {
   schoolName: string;
+  institutionGroup?: string;
+  affiliatedUniversity?: string | null;
+  principalName?: string | null;
+  contactPerson?: string | null;
+  currentSoftware?: string | null;
+  studentStrength?: number | null;
+  interestedProduct?: string | null;
   schoolType?: string | null;
   schoolCategory?: string | null;
   board?: string | null;

@@ -30,6 +30,9 @@ import {
 } from "./lead.utils.js";
 
 type ListQuery = {
+  institutionGroup?: string;
+  institutionType?: string;
+  district?: string;
   page?: string;
   limit?: string;
   search?: string;
@@ -214,8 +217,22 @@ function isTrueQuery(value: unknown): boolean {
   return String(value || "").trim().toLowerCase() === "true";
 }
 
+function groupFilter(value: unknown): Prisma.LeadSchoolWhereInput {
+  if (value === "ALL") return {};
+  return { institutionGroup: value === "COLLEGE" ? "COLLEGE" : "SCHOOL" };
+}
+
+function extraFields(body: UpdateLeadBody) {
+  const fields = ["affiliatedUniversity", "principalName", "contactPerson", "currentSoftware", "interestedProduct"] as const;
+  const result: { [K in typeof fields[number]]?: string | null } & { studentStrength?: number | null } = {};
+  for (const key of fields) if (body[key] !== undefined) result[key] = toText(body[key])?.slice(0,255) || null;
+  if (body.studentStrength !== undefined) result.studentStrength = Number.isInteger(body.studentStrength) && Number(body.studentStrength) >= 0 && Number(body.studentStrength) <= 2147483647 ? Number(body.studentStrength) : null;
+  return result;
+}
+
 function buildLeadWhere(query: ListQuery): Prisma.LeadSchoolWhereInput {
   const where: Prisma.LeadSchoolWhereInput = {
+    ...groupFilter(query.institutionGroup),
     deletedAt: null,
   };
 
@@ -232,6 +249,8 @@ function buildLeadWhere(query: ListQuery): Prisma.LeadSchoolWhereInput {
     });
   }
 
+  if (query.institutionType) where.schoolType = query.institutionType;
+  if (query.district) where.district = { contains: query.district.trim() };
   if (query.state) where.state = { contains: query.state.trim() };
   if (query.city) where.city = { contains: query.city.trim() };
   if (query.status) where.status = toLeadStatus(query.status);
@@ -405,6 +424,7 @@ export async function createLead(
   reply: FastifyReply
 ) {
   const body = request.body as CreateLeadBody;
+  const institutionGroup = body.institutionGroup === "COLLEGE" ? "COLLEGE" : "SCHOOL";
 
   const schoolName = toText(body.schoolName);
 
@@ -422,7 +442,8 @@ export async function createLead(
 
   const existing = await prisma.leadSchool.findUnique({
     where: {
-      normalizedName_normalizedState: {
+      normalizedName_normalizedState_institutionGroup: {
+        institutionGroup,
         normalizedName,
         normalizedState,
       },
@@ -442,6 +463,8 @@ export async function createLead(
       data: {
         schoolName,
         normalizedName,
+        institutionGroup,
+        ...extraFields(body),
 
         schoolType: body.schoolType || null,
         schoolCategory: body.schoolCategory || "PRIVATE",
@@ -557,6 +580,7 @@ export async function updateLead(
         schoolName,
         normalizedName,
         normalizedState,
+        ...extraFields(body),
 
         schoolType:
           body.schoolType !== undefined ? body.schoolType || null : undefined,
@@ -664,6 +688,7 @@ export async function getLeadDashboard(
   request: FastifyRequest,
   reply: FastifyReply
 ) {
+  const group = groupFilter((request.query as ListQuery).institutionGroup);
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
@@ -681,22 +706,26 @@ export async function getLeadDashboard(
     prisma.leadSchool.count({
       where: {
         deletedAt: null,
+        ...group,
       },
     }),
     prisma.leadSchool.count({
       where: {
         deletedAt: null,
+        ...group,
         priority: LeadPriority.HOT,
       },
     }),
     prisma.leadSchool.count({
       where: {
         deletedAt: null,
+        ...group,
         status: LeadStatus.CONVERTED,
       },
     }),
     prisma.leadFollowUp.count({
       where: {
+        leadSchool: { deletedAt: null, ...group },
         nextFollowUpAt: {
           gte: today,
           lt: tomorrow,
@@ -707,6 +736,7 @@ export async function getLeadDashboard(
       by: ["status"],
       where: {
         deletedAt: null,
+        ...group,
       },
       _count: {
         status: true,
@@ -716,6 +746,7 @@ export async function getLeadDashboard(
       by: ["state"],
       where: {
         deletedAt: null,
+        ...group,
       },
       _count: {
         state: true,
@@ -970,7 +1001,7 @@ function buildImportPrimaryFields(
 }
 
 function excelRowToLead(row: Record<string, unknown>): ParsedExcelLead {
-  const schoolName = toText(pick(row, ["School Name", "School", "Name"])) || "";
+  const schoolName = toText(pick(row, ["Institution Name", "College Name", "School Name", "School", "Name"])) || "";
   const state = toText(pick(row, ["State"])) || "";
   const verificationStatus =
     toText(pick(row, ["Verification Status", "Verification"])) || "";
@@ -1046,7 +1077,7 @@ function excelRowToLead(row: Record<string, unknown>): ParsedExcelLead {
   return {
     schoolName,
     state,
-    schoolType: toText(pick(row, ["School Type", "Type"])) || "",
+    schoolType: toText(pick(row, ["Institution Type", "School Type", "Type"])) || "",
     streamsFound: toText(pick(row, ["Streams Found", "Streams"])) || "",
     latestDateTime: parseExcelDate(
       pick(row, ["Latest Date Time", "Latest Date", "Date"])
@@ -1067,6 +1098,7 @@ export async function importLeadsFromExcel(
   request: FastifyRequest,
   reply: FastifyReply
 ) {
+  const institutionGroup = (request.query as ListQuery).institutionGroup === "COLLEGE" ? "COLLEGE" : "SCHOOL";
   const multipartRequest = request as FastifyRequest & {
     file: () => Promise<
       | {
@@ -1135,7 +1167,8 @@ export async function importLeadsFromExcel(
 
   for (let index = 0; index < rows.length; index += 1) {
     const rowNumber = index + 2;
-    const parsed = excelRowToLead(rows[index]);
+    const row = rows[index];
+    const parsed = excelRowToLead(row);
 
     if (!parsed.schoolName) {
       skippedRows += 1;
@@ -1169,18 +1202,30 @@ export async function importLeadsFromExcel(
 
     try {
       await prisma.$transaction(async (tx) => {
+        const collegeFields = institutionGroup === "COLLEGE" ? {
+          affiliatedUniversity: toText(pick(row, ["Affiliated University"]))?.slice(0,255) || undefined,
+          principalName: toText(pick(row, ["Director Name"]))?.slice(0,255) || undefined,
+          contactPerson: toText(pick(row, ["Admission Head"]))?.slice(0,255) || undefined,
+          city: toText(pick(row, ["City"]))?.slice(0,100) || undefined,
+          district: toText(pick(row, ["District"]))?.slice(0,100) || undefined,
+          website: toText(pick(row, ["Website"])) || undefined,
+          address: toText(pick(row, ["Address"])) || undefined,
+        } : {};
         const lead = await tx.leadSchool.upsert({
           where: {
-            normalizedName_normalizedState: {
+            normalizedName_normalizedState_institutionGroup: {
+        institutionGroup,
               normalizedName,
               normalizedState,
             },
           },
           create: {
+            ...collegeFields,
             schoolName: parsed.schoolName,
             normalizedName,
+            institutionGroup,
 
-            schoolType: parsed.schoolType || null,
+            schoolType: parsed.schoolType || (institutionGroup === "COLLEGE" ? "College" : null),
             schoolCategory: "PRIVATE",
 
             state: parsed.state || null,
@@ -1205,6 +1250,7 @@ export async function importLeadsFromExcel(
             ...primary,
           },
           update: {
+            ...collegeFields,
             schoolName: parsed.schoolName,
             schoolType: parsed.schoolType || undefined,
             schoolCategory: "PRIVATE",
@@ -1363,6 +1409,10 @@ export async function exportLeadsToExcel(
     return {
       "Sr. No.": index + 1,
       "School Name": lead.schoolName,
+      "Institution Group": lead.institutionGroup,
+      "Affiliated University": lead.affiliatedUniversity || "",
+      "Director Name": lead.principalName || "",
+      "Admission Head": lead.contactPerson || "",
       State: lead.state || "",
       City: lead.city || "",
       "School Type": lead.schoolType || "",

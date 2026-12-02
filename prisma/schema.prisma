@@ -549,6 +549,13 @@ model LeadImportBatch {
 }
 
 model LeadSchool {
+  institutionGroup String @default("SCHOOL") @db.VarChar(16)
+  affiliatedUniversity String? @db.VarChar(255)
+  principalName String? @db.VarChar(255)
+  contactPerson String? @db.VarChar(255)
+  currentSoftware String? @db.VarChar(255)
+  studentStrength Int?
+  interestedProduct String? @db.VarChar(255)
   id   Int    @id @default(autoincrement())
   uuid String @unique @default(uuid())
 
@@ -600,7 +607,7 @@ model LeadSchool {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
-  @@unique([normalizedName, normalizedState])
+  @@unique([normalizedName, normalizedState, institutionGroup])
   @@index([state, city])
   @@index([board])
   @@index([status, priority])

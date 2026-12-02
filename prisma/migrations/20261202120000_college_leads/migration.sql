@@ -1,0 +1,3 @@
+ALTER TABLE `lead_schools` ADD COLUMN `institutionGroup` VARCHAR(16) NOT NULL DEFAULT 'SCHOOL', ADD COLUMN `affiliatedUniversity` VARCHAR(255) NULL, ADD COLUMN `principalName` VARCHAR(255) NULL, ADD COLUMN `contactPerson` VARCHAR(255) NULL, ADD COLUMN `currentSoftware` VARCHAR(255) NULL, ADD COLUMN `studentStrength` INTEGER NULL, ADD COLUMN `interestedProduct` VARCHAR(255) NULL;
+CREATE UNIQUE INDEX `lead_schools_normalizedName_normalizedState_institutionGroup_key` ON `lead_schools`(`normalizedName`, `normalizedState`, `institutionGroup`);
+DROP INDEX `lead_schools_normalizedName_normalizedState_key` ON `lead_schools`;
