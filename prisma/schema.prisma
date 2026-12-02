@@ -943,3 +943,14 @@ model EmailUnsubscribe {
   createdAt DateTime @default(now())
   @@map("email_unsubscribes")
 }
+
+model MarketingEmailTemplate {
+  id Int @id @default(autoincrement())
+  name String @db.VarChar(191)
+  subject String @db.VarChar(191)
+  body String @db.LongText
+  createdBy Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@map("marketing_email_templates")
+}

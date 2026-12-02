@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { sendCrmEmail } from '../../modules/settings/smtp.service.js';
 import { prisma } from '../../config/prisma.js';
 
 const idSchema = z.coerce.number().int().positive().max(2147483647);
@@ -56,6 +57,43 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
     if (!id.success || !after.success) return reply.code(400).send({ success: false, message: 'Invalid ID or cursor' });
     const data = await prisma.emailCampaignRecipient.findMany({ where: { campaignId: id.data, id: { gt: after.data } }, orderBy: { id: 'asc' }, take: 100 });
     return { success: true, data, nextAfter: data.length === 100 ? data[99].id : null };
+  });
+  app.get('/templates', async () => ({ success: true, data: await prisma.marketingEmailTemplate.findMany({ orderBy: { id: 'desc' }, take: 100 }) }));
+  app.post('/templates', async (req, reply) => {
+    const parsed = draftSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ success: false, message: 'Invalid template fields' });
+    const data = await prisma.marketingEmailTemplate.create({ data: { ...parsed.data, createdBy: req.user.id } });
+    return reply.code(201).send({ success: true, data });
+  });
+  app.put<{ Params: { id: string } }>('/campaigns/:id', async (req, reply) => {
+    const id = idSchema.safeParse(req.params.id);
+    const input = draftSchema.safeParse(req.body);
+    if (!id.success || !input.success) return reply.code(400).send({ success: false, message: 'Invalid draft' });
+    const result = await prisma.emailCampaign.updateMany({ where: { id: id.data }, data: input.data });
+    if (!result.count) return reply.code(404).send({ success: false, message: 'Campaign not found' });
+    return { success: true, data: await prisma.emailCampaign.findUnique({ where: { id: id.data } }) };
+  });
+  app.delete<{ Params: { id: string } }>('/campaigns/:id', async (req, reply) => {
+    const id = idSchema.safeParse(req.params.id);
+    if (!id.success) return reply.code(400).send({ success: false, message: 'Invalid ID' });
+    const result = await prisma.emailCampaign.deleteMany({ where: { id: id.data } });
+    if (!result.count) return reply.code(404).send({ success: false, message: 'Campaign not found' });
+    return { success: true };
+  });
+  // Test only: always use the configured sender mailbox, never campaign recipients.
+  app.post('/test-email', async (req, reply) => {
+    const input = draftSchema.safeParse(req.body);
+    if (!input.success) return reply.code(400).send({ success: false, message: 'Invalid email fields' });
+    const settings = await prisma.smtpSettings.findUnique({ where: { id: 1 }, select: { senderEmail: true, enabled: true } });
+    const recipient = emailSchema.safeParse(settings?.senderEmail);
+    if (!settings?.enabled || !recipient.success) return reply.code(400).send({ success: false, message: 'Enable email settings and configure a valid sender mailbox first' });
+    try {
+      await sendCrmEmail(recipient.data, ('[TEST] ' + input.data.subject).slice(0, 191), 'HTML campaign preview', false, input.data.body);
+      return { success: true, recipient: recipient.data };
+    } catch (error) {
+      req.log.error({ err: error }, 'Marketing test email failed');
+      return reply.code(502).send({ success: false, message: 'Email provider rejected or could not complete the test request' });
+    }
   });
   app.post('/unsubscribe', async (req, reply) => {
     const parsed = z.object({ email: emailSchema }).safeParse(req.body);
