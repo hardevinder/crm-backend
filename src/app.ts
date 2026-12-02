@@ -1,3 +1,4 @@
+import { publicUnsubscribe, startMarketingWorker } from "./modules/email-marketing/queue.js";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
@@ -113,5 +114,7 @@ export async function buildApp() {
     };
   });
 
+  await app.register(publicUnsubscribe, { prefix: "/marketing-unsubscribe" });
+  startMarketingWorker(app);
   return app;
 }

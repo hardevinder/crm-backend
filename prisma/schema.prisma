@@ -922,6 +922,11 @@ model EmailCampaign {
   createdBy Int
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  status String @default("DRAFT")
+  startAt DateTime?
+  nextAt DateTime?
+  dailyLimit Int @default(10)
+  intervalMinutes Int @default(10)
   recipients EmailCampaignRecipient[]
   @@map("email_campaigns")
 }
@@ -934,6 +939,11 @@ model EmailCampaignRecipient {
   institutionName String @db.VarChar(255)
   email String @db.VarChar(191)
   createdAt DateTime @default(now())
+  status String @default("PENDING")
+  attemptedAt DateTime?
+  acceptedAt DateTime?
+  unsubscribeToken String? @unique @db.VarChar(64)
+  @@index([campaignId, status])
   @@unique([campaignId, email])
   @@map("email_campaign_recipients")
 }

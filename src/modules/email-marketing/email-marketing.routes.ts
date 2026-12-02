@@ -20,7 +20,7 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
   });
   app.get('/campaigns', async () => ({ success: true, data: await prisma.emailCampaign.findMany({
     orderBy: { id: 'desc' }, take: 100,
-    select: { id: true, name: true, subject: true, createdAt: true, updatedAt: true, _count: { select: { recipients: true } } },
+    select: { id: true, name: true, subject: true, status: true, createdAt: true, updatedAt: true, _count: { select: { recipients: true } } },
   }) }));
   app.post('/campaigns', async (req, reply) => {
     const parsed = draftSchema.safeParse(req.body);
@@ -39,7 +39,7 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
     const id = idSchema.safeParse(req.params.id);
     const input = z.object({ leadIds: z.array(z.number().int().positive().max(2147483647)).min(1).max(500) }).safeParse(req.body);
     if (!id.success || !input.success) return reply.code(400).send({ success: false, message: 'Invalid campaign or lead IDs' });
-    if (!await prisma.emailCampaign.findUnique({ where: { id: id.data } })) return reply.code(404).send({ success: false, message: 'Campaign not found' });
+    if (!await prisma.emailCampaign.findFirst({ where: { id: id.data, status: "DRAFT" } })) return reply.code(404).send({ success: false, message: 'Campaign not found' });
     const leads = await prisma.leadSchool.findMany({ where: { id: { in: input.data.leadIds }, deletedAt: null }, select: { id: true, schoolName: true, primaryEmail: true } });
     const candidates = leads.flatMap(lead => {
       const email = emailSchema.safeParse(lead.primaryEmail);
@@ -48,14 +48,19 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
     const suppressed = await prisma.emailUnsubscribe.findMany({ where: { email: { in: candidates.map(row => row.email) } }, select: { email: true } });
     const excluded = new Set(suppressed.map(row => row.email));
     const rows = candidates.filter(row => !excluded.has(row.email));
-    const result = rows.length ? await prisma.emailCampaignRecipient.createMany({ data: rows, skipDuplicates: true }) : { count: 0 };
+    const result = await prisma.$transaction(async tx => {
+      const locked = await tx.emailCampaign.updateMany({ where: { id: id.data, status: 'DRAFT' }, data: { updatedAt: new Date() } });
+      if (!locked.count) return null;
+      return rows.length ? tx.emailCampaignRecipient.createMany({ data: rows, skipDuplicates: true }) : { count: 0 };
+    });
+    if (!result) return reply.code(409).send({ success: false, message: 'Campaign is no longer a draft' });
     return { success: true, added: result.count, eligible: rows.length, requested: new Set(input.data.leadIds).size };
   });
   app.get<{ Params: { id: string }, Querystring: { after?: string } }>('/campaigns/:id/recipients', async (req, reply) => {
     const id = idSchema.safeParse(req.params.id);
     const after = z.coerce.number().int().nonnegative().max(2147483647).safeParse(req.query.after ?? 0);
     if (!id.success || !after.success) return reply.code(400).send({ success: false, message: 'Invalid ID or cursor' });
-    const data = await prisma.emailCampaignRecipient.findMany({ where: { campaignId: id.data, id: { gt: after.data } }, orderBy: { id: 'asc' }, take: 100 });
+    const data = await prisma.emailCampaignRecipient.findMany({ where: { campaignId: id.data, id: { gt: after.data } }, orderBy: { id: 'asc' }, take: 100, select: { id: true, institutionName: true, email: true, status: true, attemptedAt: true, acceptedAt: true } });
     return { success: true, data, nextAfter: data.length === 100 ? data[99].id : null };
   });
   app.get('/templates', async () => ({ success: true, data: await prisma.marketingEmailTemplate.findMany({ orderBy: { id: 'desc' }, take: 100 }) }));
@@ -69,14 +74,14 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
     const id = idSchema.safeParse(req.params.id);
     const input = draftSchema.safeParse(req.body);
     if (!id.success || !input.success) return reply.code(400).send({ success: false, message: 'Invalid draft' });
-    const result = await prisma.emailCampaign.updateMany({ where: { id: id.data }, data: input.data });
+    const result = await prisma.emailCampaign.updateMany({ where: { id: id.data, status: "DRAFT" }, data: input.data });
     if (!result.count) return reply.code(404).send({ success: false, message: 'Campaign not found' });
     return { success: true, data: await prisma.emailCampaign.findUnique({ where: { id: id.data } }) };
   });
   app.delete<{ Params: { id: string } }>('/campaigns/:id', async (req, reply) => {
     const id = idSchema.safeParse(req.params.id);
     if (!id.success) return reply.code(400).send({ success: false, message: 'Invalid ID' });
-    const result = await prisma.emailCampaign.deleteMany({ where: { id: id.data } });
+    const result = await prisma.emailCampaign.deleteMany({ where: { id: id.data, status: "DRAFT" } });
     if (!result.count) return reply.code(404).send({ success: false, message: 'Campaign not found' });
     return { success: true };
   });
@@ -94,6 +99,35 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
       req.log.error({ err: error }, 'Marketing test email failed');
       return reply.code(502).send({ success: false, message: 'Email provider rejected or could not complete the test request' });
     }
+  });
+  app.get<{ Params: { id: string } }>('/campaigns/:id/progress', async (req, reply) => {
+    const id = idSchema.safeParse(req.params.id);
+    if (!id.success) return reply.code(400).send({ success: false });
+    const rows = await prisma.emailCampaignRecipient.groupBy({ by: ['status'], where: { campaignId: id.data }, _count: { _all: true } });
+    return { success: true, data: Object.fromEntries(rows.map(r => [r.status, r._count._all])) };
+  });
+  app.post<{ Params: { id: string } }>('/campaigns/:id/schedule', async (req, reply) => {
+    const id = idSchema.safeParse(req.params.id);
+    const input = z.object({ startAt: z.string().datetime(), dailyLimit: z.number().int().min(1).max(10), intervalMinutes: z.number().int().min(10).max(1440), permissionConfirmed: z.literal(true) }).safeParse(req.body);
+    if (!id.success || !input.success) return reply.code(400).send({ success: false, message: 'Invalid schedule or permission not confirmed' });
+    const startAt = new Date(input.data.startAt);
+    const result = await prisma.$transaction(async tx => {
+      const changed = await tx.emailCampaign.updateMany({ where: { id: id.data, status: 'DRAFT' }, data: { status: 'SCHEDULED', startAt, nextAt: startAt, dailyLimit: input.data.dailyLimit, intervalMinutes: input.data.intervalMinutes } });
+      if (!changed.count) return false;
+      if (!await tx.emailCampaignRecipient.count({ where: { campaignId: id.data, status: 'PENDING' } })) { await tx.emailCampaign.update({ where: { id: id.data }, data: { status: 'DRAFT', startAt: null, nextAt: null } }); return false; }
+      return true;
+    });
+    if (!result) return reply.code(409).send({ success: false, message: 'Save a draft with recipients first' });
+    return { success: true };
+  });
+  app.post<{ Params: { id: string } }>('/campaigns/:id/control', async (req, reply) => {
+    const id = idSchema.safeParse(req.params.id);
+    const input = z.object({ action: z.enum(['pause', 'resume', 'stop']) }).safeParse(req.body);
+    if (!id.success || !input.success) return reply.code(400).send({ success: false });
+    const action = input.data.action;
+    const result = await prisma.emailCampaign.updateMany({ where: { id: id.data, status: action === 'resume' ? 'PAUSED' : { in: ['SCHEDULED', 'PAUSED'] } }, data: { status: action === 'resume' ? 'SCHEDULED' : action === 'pause' ? 'PAUSED' : 'STOPPED' } });
+    if (!result.count) return reply.code(409).send({ success: false, message: 'Invalid campaign state' });
+    return { success: true };
   });
   app.post('/unsubscribe', async (req, reply) => {
     const parsed = z.object({ email: emailSchema }).safeParse(req.body);
