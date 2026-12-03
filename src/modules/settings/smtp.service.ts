@@ -33,7 +33,7 @@ export async function smtpTransport(test = false) {
   return { transport, settings };
 }
 type Settings = NonNullable<Awaited<ReturnType<typeof prisma.smtpSettings.findUnique>>>;
-async function graphToken(settings: Settings): Promise<string> {
+export async function graphToken(settings: Settings): Promise<string> {
   if (!settings.graphSecret) throw new Error('GRAPH_SECRET_MISSING');
   const response = await fetch(`https://login.microsoftonline.com/${encodeURIComponent(settings.graphTenantId)}/oauth2/v2.0/token`, {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

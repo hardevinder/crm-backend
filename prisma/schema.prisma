@@ -957,6 +957,9 @@ model EmailCampaignRecipient {
   step Int @default(0)
   dueAt DateTime?
   sequenceState String @default("ACTIVE")
+  replyReference String? @unique @db.VarChar(32)
+  replyMailbox String? @db.VarChar(191)
+  replyDetectedAt DateTime?
   @@unique([campaignId, email, step])
   @@map("email_campaign_recipients")
 }

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { prisma } from '../../config/prisma.js';
+import { replyDetectionEnabled, replySubject, scanReplies, pollReplies } from './replies.js';
 import { sendCrmEmail } from '../settings/smtp.service.js';
 
 type FollowupStep = { delayDays: number; subject: string; body: string };
@@ -28,11 +29,16 @@ export function startMarketingWorker(app: FastifyInstance) {
   const base = url.href.replace(/\/$/, '');
   let running = false;
   let closed = false;
+  let lastReplyPoll = 0;
   async function tick() {
     if (running || closed) return;
     running = true;
     try {
       const now = new Date();
+      if (replyDetectionEnabled() && now.getTime() - lastReplyPoll >= 300000) {
+        lastReplyPoll = now.getTime();
+        try { await pollReplies(); } catch { app.log.warn('Marketing reply poll failed; follow-ups will be checked individually before sending'); }
+      }
       const ist = new Date(now.getTime() + 330 * 60000);
       const dayStart = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - 330 * 60000);
       if ([0,6].includes(ist.getUTCDay()) || ist.getUTCHours() < 10 || ist.getUTCHours() >= 16) return;
@@ -80,9 +86,46 @@ export function startMarketingWorker(app: FastifyInstance) {
       }
       const content = r.step === 0 ? c : steps(c.followupSteps)[r.step - 1];
       if (!content) { await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'REVIEW_REQUIRED' } }); return; }
+      let subject = content.subject;
+      if (steps(c.followupSteps).length && (replyDetectionEnabled() || root.replyReference)) {
+        try {
+          if (!replyDetectionEnabled()) throw new Error('REPLY_DETECTION_DISABLED');
+          if (r.step === 0) {
+            const mailbox = await scanReplies([], true);
+            const reference = randomBytes(16).toString('hex');
+            await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { replyReference: reference, replyMailbox: mailbox } });
+            subject = replySubject(subject, reference);
+          } else {
+            if (!root.replyReference || !root.replyMailbox) {
+              await prisma.$transaction(async tx => {
+                await tx.emailCampaignRecipient.update({ where: { id: root.id }, data: { sequenceState: 'PAUSED' } });
+                await tx.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'REVIEW_REQUIRED', attemptedAt: null } });
+              });
+              return;
+            }
+            await scanReplies([root]);
+            subject = replySubject(subject, root.replyReference);
+          }
+        } catch {
+          app.log.warn({ recipientId: r.id }, 'Reply check unavailable; email deferred');
+          await prisma.$transaction(async tx => {
+            await tx.emailCampaignRecipient.updateMany({ where: { id: r.id, status: 'SENDING' }, data: { status: 'PENDING', attemptedAt: null } });
+            await tx.emailCampaign.updateMany({ where: { id: c.id, status: 'SCHEDULED' }, data: { nextAt: new Date(Date.now() + 600000) } });
+          });
+          return;
+        }
+      }
+      const finalRoot = await prisma.emailCampaignRecipient.findUnique({ where: { id: root.id } });
+      if (finalRoot?.sequenceState !== 'ACTIVE') {
+        await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: finalRoot?.sequenceState === 'PAUSED' ? 'PENDING' : 'STOPPED', attemptedAt: null } }); return;
+      }
+      const finalCampaign = await prisma.emailCampaign.findUnique({ where: { id: c.id } });
+      if (finalCampaign?.status !== 'SCHEDULED' || await prisma.emailUnsubscribe.findUnique({ where: { email: r.email } })) {
+        await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'PENDING', attemptedAt: null } }); return;
+      }
       const link = `${base}/marketing-unsubscribe/${token}`;
       try {
-        await sendCrmEmail(r.email, content.subject, `Marketing email. Unsubscribe: ${link}`, false, `${content.body}<p style="font-size:12px"><a href="${link}">Unsubscribe from marketing emails</a></p>`);
+        await sendCrmEmail(r.email, subject, `Marketing email. Unsubscribe: ${link}`, false, `${content.body}<p style="font-size:12px"><a href="${link}">Unsubscribe from marketing emails</a></p>`);
       } catch (err) {
         app.log.error({ err, recipientId: r.id }, 'Marketing attempt requires review');
         await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'REVIEW_REQUIRED' } });

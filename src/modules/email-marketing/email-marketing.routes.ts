@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { replyDetectionEnabled, scanReplies } from './replies.js';
 import { sendCrmEmail } from '../../modules/settings/smtp.service.js';
 import { prisma } from '../../config/prisma.js';
 
@@ -19,6 +20,11 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
     if (!['admin', 'superadmin'].includes(req.user.role)) {
       return reply.code(403).send({ success: false, message: 'Forbidden' });
     }
+  });
+  app.get('/reply-detection', async () => ({ success: true, enabled: replyDetectionEnabled(), workerEnabled: process.env.MARKETING_WORKER_ENABLED === 'true' }));
+  app.post('/reply-detection/test', async (req, reply) => {
+    try { const mailbox = await scanReplies([], true); return { success: true, mailbox }; }
+    catch { return reply.code(502).send({ success: false, message: 'Mailbox read check failed. Verify Graph permissions, sender/reply-to and connectivity.' }); }
   });
   app.get('/campaigns', async (req, reply) => {
     const group = groupSchema.default('SCHOOL').safeParse((req.query as { institutionGroup?: string })?.institutionGroup);
@@ -67,7 +73,7 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
     const id = idSchema.safeParse(req.params.id);
     const after = z.coerce.number().int().nonnegative().max(2147483647).safeParse(req.query.after ?? 0);
     if (!id.success || !after.success) return reply.code(400).send({ success: false, message: 'Invalid ID or cursor' });
-    const data = await prisma.emailCampaignRecipient.findMany({ where: { campaignId: id.data, id: { gt: after.data } }, orderBy: { id: 'asc' }, take: 100, select: { id: true, institutionName: true, email: true, status: true, attemptedAt: true, acceptedAt: true, step: true, dueAt: true, sequenceState: true } });
+    const data = await prisma.emailCampaignRecipient.findMany({ where: { campaignId: id.data, id: { gt: after.data } }, orderBy: { id: 'asc' }, take: 100, select: { id: true, institutionName: true, email: true, status: true, attemptedAt: true, acceptedAt: true, step: true, dueAt: true, sequenceState: true, replyDetectedAt: true } });
     return { success: true, data, nextAfter: data.length === 100 ? data[99].id : null };
   });
   app.put<{ Params: { id: string } }>('/campaigns/:id/sequence', async (req, reply) => {
