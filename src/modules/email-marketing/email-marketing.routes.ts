@@ -1,3 +1,4 @@
+import { personalize } from './personalization.js';
 import { nextSendingTime } from './schedule.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -118,6 +119,16 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
     if (!result.count) return reply.code(404).send({ success: false, message: 'Campaign not found' });
     return { success: true };
   });
+  app.post('/personalization-preview', async (req, reply) => {
+    const input = draftSchema.extend({ campaignId: idSchema, recipientId: idSchema }).safeParse(req.body);
+    if (!input.success) return reply.code(400).send({ message: 'Invalid preview fields' });
+    const row = await prisma.emailCampaignRecipient.findFirst({ where: { id: input.data.recipientId, campaignId: input.data.campaignId } });
+    const campaign = await prisma.emailCampaign.findUnique({ where: { id: input.data.campaignId } });
+    if (!row || !campaign) return reply.code(404).send({ message: 'Recipient not found' });
+    const lead = await prisma.leadSchool.findFirst({ where: { id: row.leadSchoolId, institutionGroup: campaign.institutionGroup, deletedAt: null } });
+    if (!lead) return reply.code(404).send({ message: 'Lead not found' });
+    return { success: true, data: personalize(input.data, lead) };
+  });
   // Test only: always use the configured sender mailbox, never campaign recipients.
   app.post('/test-email', async (req, reply) => {
     const input = draftSchema.safeParse(req.body);
@@ -126,7 +137,8 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
     const recipient = emailSchema.safeParse(settings?.senderEmail);
     if (!settings?.enabled || !recipient.success) return reply.code(400).send({ success: false, message: 'Enable email settings and configure a valid sender mailbox first' });
     try {
-      await sendCrmEmail(recipient.data, ('[TEST] ' + input.data.subject).slice(0, 191), 'HTML campaign preview', false, input.data.body);
+      const rendered = personalize(input.data, { schoolName: 'Sample Institution', institutionGroup: 'COLLEGE' });
+      await sendCrmEmail(recipient.data, ('[TEST] ' + rendered.subject).slice(0, 191), 'HTML campaign preview', false, rendered.body);
       return { success: true, recipient: recipient.data };
     } catch (error) {
       req.log.error({ err: error }, 'Marketing test email failed');

@@ -1,3 +1,4 @@
+import { personalize } from './personalization.js';
 import type { FastifyInstance } from 'fastify';
 import { istParts, isSendingTime } from './schedule.js';
 import { randomBytes } from 'node:crypto';
@@ -85,7 +86,10 @@ export function startMarketingWorker(app: FastifyInstance) {
       }
       const content = r.step === 0 ? c : steps(c.followupSteps)[r.step - 1];
       if (!content) { await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'REVIEW_REQUIRED' } }); return; }
-      let subject = content.subject;
+      const personalizationLead = await prisma.leadSchool.findFirst({ where: { id: r.leadSchoolId, institutionGroup: c.institutionGroup, deletedAt: null }, select: { schoolName: true, contactPerson: true, principalName: true, city: true, state: true, institutionGroup: true } });
+      if (!personalizationLead) { await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'REVIEW_REQUIRED' } }); return; }
+      const rendered = personalize(content, personalizationLead);
+      let subject = rendered.subject;
       if (steps(c.followupSteps).length && (replyDetectionEnabled() || root.replyReference)) {
         try {
           if (!replyDetectionEnabled()) throw new Error('REPLY_DETECTION_DISABLED');
@@ -124,7 +128,7 @@ export function startMarketingWorker(app: FastifyInstance) {
       }
       const link = `${base}/marketing-unsubscribe/${token}`;
       try {
-        await sendCrmEmail(r.email, subject, `Marketing email. Unsubscribe: ${link}`, false, `${content.body}<p style="font-size:12px"><a href="${link}">Unsubscribe from marketing emails</a></p>`);
+        await sendCrmEmail(r.email, subject, `Marketing email. Unsubscribe: ${link}`, false, `${rendered.body}<p style="font-size:12px"><a href="${link}">Unsubscribe from marketing emails</a></p>`);
       } catch (err) {
         app.log.error({ err, recipientId: r.id }, 'Marketing attempt requires review');
         await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'REVIEW_REQUIRED' } });
