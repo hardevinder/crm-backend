@@ -922,6 +922,7 @@ model RefundEmailHistory {
 }
 
 model EmailCampaign {
+  institutionGroup String @default("SCHOOL") @db.VarChar(16)
   id Int @id @default(autoincrement())
   name String @db.VarChar(191)
   subject String @db.VarChar(191)
@@ -935,6 +936,7 @@ model EmailCampaign {
   dailyLimit Int @default(10)
   intervalMinutes Int @default(10)
   recipients EmailCampaignRecipient[]
+  @@index([institutionGroup, id])
   @@map("email_campaigns")
 }
 

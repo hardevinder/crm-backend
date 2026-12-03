@@ -48,6 +48,8 @@ export function startMarketingWorker(app: FastifyInstance) {
           if (!lock.count) continue;
           const r = await tx.emailCampaignRecipient.findFirst({ where: { campaignId: c.id, status: 'PENDING' }, orderBy: { id: 'asc' } });
           if (!r) { await tx.emailCampaign.update({ where: { id: c.id }, data: { status: 'COMPLETED' } }); continue; }
+          const lead = await tx.leadSchool.findFirst({ where: { id: r.leadSchoolId, institutionGroup: c.institutionGroup, deletedAt: null }, select: { id: true } });
+          if (!lead) { await tx.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'REVIEW_REQUIRED' } }); continue; }
           if (await tx.emailUnsubscribe.findUnique({ where: { email: r.email } })) { await tx.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'UNSUBSCRIBED' } }); continue; }
           const token = randomBytes(32).toString('hex');
           await tx.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'SENDING', attemptedAt: now, unsubscribeToken: token } });

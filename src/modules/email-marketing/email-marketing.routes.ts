@@ -5,6 +5,7 @@ import { prisma } from '../../config/prisma.js';
 
 const idSchema = z.coerce.number().int().positive().max(2147483647);
 const emailSchema = z.string().trim().toLowerCase().email().max(191);
+const groupSchema = z.enum(["SCHOOL", "COLLEGE"]);
 const draftSchema = z.object({
   name: z.string().trim().min(1).max(191),
   subject: z.string().trim().min(1).max(191).regex(/^[^\r\n]+$/),
@@ -18,12 +19,16 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
       return reply.code(403).send({ success: false, message: 'Forbidden' });
     }
   });
-  app.get('/campaigns', async () => ({ success: true, data: await prisma.emailCampaign.findMany({
+  app.get('/campaigns', async (req, reply) => {
+    const group = groupSchema.default('SCHOOL').safeParse((req.query as { institutionGroup?: string })?.institutionGroup);
+    if (!group.success) return reply.code(400).send({ success: false, message: 'Invalid institution group' });
+    return { success: true, data: await prisma.emailCampaign.findMany({
+    where: { institutionGroup: group.data },
     orderBy: { id: 'desc' }, take: 100,
-    select: { id: true, name: true, subject: true, status: true, createdAt: true, updatedAt: true, _count: { select: { recipients: true } } },
-  }) }));
+    select: { id: true, institutionGroup: true, name: true, subject: true, status: true, createdAt: true, updatedAt: true, _count: { select: { recipients: true } } },
+  }) }; });
   app.post('/campaigns', async (req, reply) => {
-    const parsed = draftSchema.safeParse(req.body);
+    const parsed = draftSchema.extend({ institutionGroup: groupSchema.default("SCHOOL") }).safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ success: false, message: 'Invalid campaign fields' });
     const data = await prisma.emailCampaign.create({ data: { ...parsed.data, createdBy: req.user.id } });
     return reply.code(201).send({ success: true, data });
@@ -39,8 +44,9 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
     const id = idSchema.safeParse(req.params.id);
     const input = z.object({ leadIds: z.array(z.number().int().positive().max(2147483647)).min(1).max(500) }).safeParse(req.body);
     if (!id.success || !input.success) return reply.code(400).send({ success: false, message: 'Invalid campaign or lead IDs' });
-    if (!await prisma.emailCampaign.findFirst({ where: { id: id.data, status: "DRAFT" } })) return reply.code(404).send({ success: false, message: 'Campaign not found' });
-    const leads = await prisma.leadSchool.findMany({ where: { id: { in: input.data.leadIds }, deletedAt: null }, select: { id: true, schoolName: true, primaryEmail: true } });
+    const campaign = await prisma.emailCampaign.findFirst({ where: { id: id.data, status: "DRAFT" } });
+    if (!campaign) return reply.code(404).send({ success: false, message: 'Campaign not found' });
+    const leads = await prisma.leadSchool.findMany({ where: { id: { in: input.data.leadIds }, institutionGroup: campaign.institutionGroup, deletedAt: null }, select: { id: true, schoolName: true, primaryEmail: true } });
     const candidates = leads.flatMap(lead => {
       const email = emailSchema.safeParse(lead.primaryEmail);
       return email.success ? [{ campaignId: id.data, leadSchoolId: lead.id, institutionName: lead.schoolName, email: email.data }] : [];
@@ -114,10 +120,14 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
     const result = await prisma.$transaction(async tx => {
       const changed = await tx.emailCampaign.updateMany({ where: { id: id.data, status: 'DRAFT' }, data: { status: 'SCHEDULED', startAt, nextAt: startAt, dailyLimit: input.data.dailyLimit, intervalMinutes: input.data.intervalMinutes } });
       if (!changed.count) return false;
-      if (!await tx.emailCampaignRecipient.count({ where: { campaignId: id.data, status: 'PENDING' } })) { await tx.emailCampaign.update({ where: { id: id.data }, data: { status: 'DRAFT', startAt: null, nextAt: null } }); return false; }
+      const campaign = await tx.emailCampaign.findUniqueOrThrow({ where: { id: id.data } });
+      const pending = await tx.emailCampaignRecipient.findMany({ where: { campaignId: id.data, status: 'PENDING' }, select: { leadSchoolId: true } });
+      const ids = [...new Set(pending.map(r => r.leadSchoolId))];
+      const valid = await tx.leadSchool.count({ where: { id: { in: ids }, institutionGroup: campaign.institutionGroup, deletedAt: null } });
+      if (!ids.length || valid !== ids.length) { await tx.emailCampaign.update({ where: { id: id.data }, data: { status: 'DRAFT', startAt: null, nextAt: null } }); return false; }
       return true;
     });
-    if (!result) return reply.code(409).send({ success: false, message: 'Save a draft with recipients first' });
+    if (!result) return reply.code(409).send({ success: false, message: 'Save a draft with valid recipients from the same institution group first' });
     return { success: true };
   });
   app.post<{ Params: { id: string } }>('/campaigns/:id/control', async (req, reply) => {
