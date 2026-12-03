@@ -3,6 +3,9 @@ import { randomBytes } from 'node:crypto';
 import { prisma } from '../../config/prisma.js';
 import { sendCrmEmail } from '../settings/smtp.service.js';
 
+type FollowupStep = { delayDays: number; subject: string; body: string };
+const closedStatuses = new Set(['REPLY_RECEIVED','DEMO_INTERESTED','DEMO_SCHEDULED','DEMO_DONE','QUOTATION_SENT','CONVERTED','NOT_INTERESTED','WRONG_NUMBER','DUPLICATE']);
+function steps(value: unknown): FollowupStep[] { return Array.isArray(value) ? value as FollowupStep[] : []; }
 export async function publicUnsubscribe(app: FastifyInstance) {
   app.get<{ Params: { token: string } }>('/:token', async (req, reply) => {
     if (!/^[a-f0-9]{64}$/.test(req.params.token)) return reply.code(404).send('Invalid link');
@@ -46,10 +49,17 @@ export function startMarketingWorker(app: FastifyInstance) {
           if (await tx.emailCampaignRecipient.count({ where: { campaignId: c.id, attemptedAt: { gte: dayStart } } }) >= c.dailyLimit) continue;
           const lock = await tx.emailCampaign.updateMany({ where: { id: c.id, status: 'SCHEDULED', nextAt: c.nextAt }, data: { nextAt: new Date(now.getTime() + c.intervalMinutes * 60000) } });
           if (!lock.count) continue;
-          const r = await tx.emailCampaignRecipient.findFirst({ where: { campaignId: c.id, status: 'PENDING' }, orderBy: { id: 'asc' } });
-          if (!r) { await tx.emailCampaign.update({ where: { id: c.id }, data: { status: 'COMPLETED' } }); continue; }
-          const lead = await tx.leadSchool.findFirst({ where: { id: r.leadSchoolId, institutionGroup: c.institutionGroup, deletedAt: null }, select: { id: true } });
-          if (!lead) { await tx.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'REVIEW_REQUIRED' } }); continue; }
+          const pending = await tx.emailCampaignRecipient.findMany({ where: { campaignId: c.id, status: 'PENDING', OR: [{ dueAt: null }, { dueAt: { lte: now } }] }, orderBy: { id: 'asc' } });
+          let r: (typeof pending)[number] | undefined;
+          for (const candidate of pending) {
+            const root = await tx.emailCampaignRecipient.findUnique({ where: { campaignId_email_step: { campaignId: c.id, email: candidate.email, step: 0 } } });
+            if (root?.sequenceState === 'PAUSED') continue;
+            if (root?.sequenceState === 'STOPPED') { await tx.emailCampaignRecipient.update({ where: { id: candidate.id }, data: { status: 'STOPPED' } }); continue; }
+            r = candidate; break;
+          }
+          if (!r) { if (!await tx.emailCampaignRecipient.count({ where: { campaignId: c.id, status: { in: ['PENDING','SENDING'] } } })) await tx.emailCampaign.update({ where: { id: c.id }, data: { status: 'COMPLETED' } }); continue; }
+          const lead = await tx.leadSchool.findFirst({ where: { id: r.leadSchoolId, institutionGroup: c.institutionGroup, deletedAt: null }, select: { id: true, status: true, primaryEmail: true } });
+          if (!lead || (steps(c.followupSteps).length > 0 && (closedStatuses.has(lead.status) || lead.primaryEmail?.trim().toLowerCase() !== r.email))) { await tx.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'REVIEW_REQUIRED' } }); continue; }
           if (await tx.emailUnsubscribe.findUnique({ where: { email: r.email } })) { await tx.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'UNSUBSCRIBED' } }); continue; }
           const token = randomBytes(32).toString('hex');
           await tx.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'SENDING', attemptedAt: now, unsubscribeToken: token } });
@@ -62,15 +72,28 @@ export function startMarketingWorker(app: FastifyInstance) {
       if (await prisma.emailUnsubscribe.findUnique({ where: { email: r.email } })) { await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'UNSUBSCRIBED' } }); return; }
       const current = await prisma.emailCampaign.findUnique({ where: { id: c.id } });
       if (current?.status !== 'SCHEDULED') { await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'PENDING', attemptedAt: null } }); return; }
+      const root = await prisma.emailCampaignRecipient.findUnique({ where: { campaignId_email_step: { campaignId: c.id, email: r.email, step: 0 } } });
+      if (root?.sequenceState !== 'ACTIVE') { await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: root?.sequenceState === 'PAUSED' ? 'PENDING' : 'STOPPED', attemptedAt: null } }); return; }
+      if (steps(c.followupSteps).length) {
+        const lead = await prisma.leadSchool.findFirst({ where: { id: r.leadSchoolId, deletedAt: null, institutionGroup: c.institutionGroup } });
+        if (!lead || closedStatuses.has(lead.status) || lead.primaryEmail?.trim().toLowerCase() !== r.email) { await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'STOPPED' } }); return; }
+      }
+      const content = r.step === 0 ? c : steps(c.followupSteps)[r.step - 1];
+      if (!content) { await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'REVIEW_REQUIRED' } }); return; }
       const link = `${base}/marketing-unsubscribe/${token}`;
       try {
-        await sendCrmEmail(r.email, c.subject, `Marketing email. Unsubscribe: ${link}`, false, `${c.body}<p style="font-size:12px"><a href="${link}">Unsubscribe from marketing emails</a></p>`);
+        await sendCrmEmail(r.email, content.subject, `Marketing email. Unsubscribe: ${link}`, false, `${content.body}<p style="font-size:12px"><a href="${link}">Unsubscribe from marketing emails</a></p>`);
       } catch (err) {
         app.log.error({ err, recipientId: r.id }, 'Marketing attempt requires review');
         await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'REVIEW_REQUIRED' } });
         return;
       }
-      await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'ACCEPTED', acceptedAt: new Date() } });
+      await prisma.$transaction(async tx => {
+        const acceptedAt = new Date();
+        await tx.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'ACCEPTED', acceptedAt } });
+        const next = steps(c.followupSteps)[r.step];
+        if (next) await tx.emailCampaignRecipient.create({ data: { campaignId: c.id, leadSchoolId: r.leadSchoolId, institutionName: r.institutionName, email: r.email, step: r.step + 1, dueAt: new Date(acceptedAt.getTime() + next.delayDays * 86400000) } });
+      });
     } catch (err) { app.log.error({ err }, 'Marketing worker error'); }
     finally { running = false; }
   }

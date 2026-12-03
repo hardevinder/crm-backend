@@ -935,6 +935,7 @@ model EmailCampaign {
   nextAt DateTime?
   dailyLimit Int @default(10)
   intervalMinutes Int @default(10)
+  followupSteps Json?
   recipients EmailCampaignRecipient[]
   @@index([institutionGroup, id])
   @@map("email_campaigns")
@@ -953,7 +954,10 @@ model EmailCampaignRecipient {
   acceptedAt DateTime?
   unsubscribeToken String? @unique @db.VarChar(64)
   @@index([campaignId, status])
-  @@unique([campaignId, email])
+  step Int @default(0)
+  dueAt DateTime?
+  sequenceState String @default("ACTIVE")
+  @@unique([campaignId, email, step])
   @@map("email_campaign_recipients")
 }
 
