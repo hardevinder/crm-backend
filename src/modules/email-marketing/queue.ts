@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { istParts, isSendingTime } from './schedule.js';
 import { randomBytes } from 'node:crypto';
 import { prisma } from '../../config/prisma.js';
 import { replyDetectionEnabled, replySubject, scanReplies, pollReplies } from './replies.js';
@@ -39,13 +40,11 @@ export function startMarketingWorker(app: FastifyInstance) {
         lastReplyPoll = now.getTime();
         try { await pollReplies(); } catch { app.log.warn('Marketing reply poll failed; follow-ups will be checked individually before sending'); }
       }
-      const ist = new Date(now.getTime() + 330 * 60000);
-      const dayStart = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - 330 * 60000);
-      if ([0,6].includes(ist.getUTCDay()) || ist.getUTCHours() < 10 || ist.getUTCHours() >= 16) return;
+      const { day, minute, dayStart } = istParts(now);
       const settings = await prisma.smtpSettings.findUnique({ where: { id: 1 }, select: { enabled: true } });
       if (!settings?.enabled) return;
       const job = await prisma.$transaction(async tx => {
-        const campaigns = await tx.emailCampaign.findMany({ where: { status: 'SCHEDULED', nextAt: { lte: now } }, orderBy: { nextAt: 'asc' }, take: 100 });
+        const campaigns = await tx.emailCampaign.findMany({ where: { status: 'SCHEDULED', nextAt: { lte: now }, windowStartMinute: { lte: minute }, windowEndMinute: { gt: minute }, sendingDays: { contains: day } }, orderBy: { nextAt: 'asc' }, take: 100 });
         // Global limit and interval across marketing campaigns; single worker deployment required.
         const attempts = await tx.emailCampaignRecipient.count({ where: { attemptedAt: { gte: dayStart } } });
         if (attempts >= 10) return null;
@@ -120,7 +119,7 @@ export function startMarketingWorker(app: FastifyInstance) {
         await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: finalRoot?.sequenceState === 'PAUSED' ? 'PENDING' : 'STOPPED', attemptedAt: null } }); return;
       }
       const finalCampaign = await prisma.emailCampaign.findUnique({ where: { id: c.id } });
-      if (finalCampaign?.status !== 'SCHEDULED' || await prisma.emailUnsubscribe.findUnique({ where: { email: r.email } })) {
+      if (finalCampaign?.status !== 'SCHEDULED' || !isSendingTime(new Date(), finalCampaign) || await prisma.emailUnsubscribe.findUnique({ where: { email: r.email } })) {
         await prisma.emailCampaignRecipient.update({ where: { id: r.id }, data: { status: 'PENDING', attemptedAt: null } }); return;
       }
       const link = `${base}/marketing-unsubscribe/${token}`;

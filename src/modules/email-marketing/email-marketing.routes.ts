@@ -1,3 +1,4 @@
+import { nextSendingTime } from './schedule.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { replyDetectionEnabled, scanReplies } from './replies.js';
@@ -140,11 +141,13 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
   });
   app.post<{ Params: { id: string } }>('/campaigns/:id/schedule', async (req, reply) => {
     const id = idSchema.safeParse(req.params.id);
-    const input = z.object({ startAt: z.string().datetime(), dailyLimit: z.number().int().min(1).max(10), intervalMinutes: z.number().int().min(10).max(1440), permissionConfirmed: z.literal(true) }).safeParse(req.body);
+    const input = z.object({ startAt: z.string().datetime(), dailyLimit: z.number().int().min(1).max(10), intervalMinutes: z.number().int().min(10).max(1440), permissionConfirmed: z.literal(true), windowStartMinute: z.number().int().min(0).max(1439).default(600), windowEndMinute: z.number().int().min(1).max(1440).default(960), sendingDays: z.string().regex(/^[0-6]{1,7}$/).refine(v => new Set(v).size === v.length).default("12345") }).refine(v => v.windowStartMinute < v.windowEndMinute).safeParse(req.body);
     if (!id.success || !input.success) return reply.code(400).send({ success: false, message: 'Invalid schedule or permission not confirmed' });
     const startAt = new Date(input.data.startAt);
+    const { windowStartMinute, windowEndMinute, sendingDays } = input.data;
+    const nextAt = nextSendingTime(new Date(Math.max(startAt.getTime(), Date.now())), { windowStartMinute, windowEndMinute, sendingDays });
     const result = await prisma.$transaction(async tx => {
-      const changed = await tx.emailCampaign.updateMany({ where: { id: id.data, status: 'DRAFT' }, data: { status: 'SCHEDULED', startAt, nextAt: startAt, dailyLimit: input.data.dailyLimit, intervalMinutes: input.data.intervalMinutes } });
+      const changed = await tx.emailCampaign.updateMany({ where: { id: id.data, status: 'DRAFT' }, data: { status: 'SCHEDULED', startAt, nextAt, windowStartMinute, windowEndMinute, sendingDays, dailyLimit: input.data.dailyLimit, intervalMinutes: input.data.intervalMinutes } });
       if (!changed.count) return false;
       const campaign = await tx.emailCampaign.findUniqueOrThrow({ where: { id: id.data } });
       const pending = await tx.emailCampaignRecipient.findMany({ where: { campaignId: id.data, status: 'PENDING' }, select: { leadSchoolId: true } });

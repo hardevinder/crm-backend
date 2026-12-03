@@ -935,6 +935,9 @@ model EmailCampaign {
   nextAt DateTime?
   dailyLimit Int @default(10)
   intervalMinutes Int @default(10)
+  windowStartMinute Int @default(600)
+  windowEndMinute Int @default(960)
+  sendingDays String @default("12345") @db.VarChar(7)
   followupSteps Json?
   recipients EmailCampaignRecipient[]
   @@index([institutionGroup, id])
