@@ -128,9 +128,15 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
   });
   app.delete<{ Params: { id: string } }>('/campaigns/:id', async (req, reply) => {
     const id = idSchema.safeParse(req.params.id);
-    if (!id.success) return reply.code(400).send({ success: false, message: 'Invalid ID' });
-    const result = await prisma.emailCampaign.deleteMany({ where: { id: id.data, status: "DRAFT" } });
-    if (!result.count) return reply.code(404).send({ success: false, message: 'Campaign not found' });
+    const group = groupSchema.safeParse((req.query as { institutionGroup?: string })?.institutionGroup);
+    if (!id.success || !group.success) return reply.code(400).send({ success: false, message: 'Invalid campaign ID or institution group' });
+    const result = await prisma.emailCampaign.updateMany({
+      where: { id: id.data, institutionGroup: group.data,
+        status: { in: ['DRAFT', 'STOPPED', 'COMPLETED'] },
+        recipients: { none: { status: 'SENDING' } } },
+      data: { status: 'ARCHIVED', nextAt: null },
+    });
+    if (!result.count) return reply.code(409).send({ success: false, message: 'Campaign cannot be deleted. Stop it first and ensure no emails are sending.' });
     return { success: true };
   });
   app.post('/personalization-preview', async (req, reply) => {
