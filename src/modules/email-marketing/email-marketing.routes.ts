@@ -32,10 +32,24 @@ export default async function emailMarketingRoutes(app: FastifyInstance) {
     const group = groupSchema.default('SCHOOL').safeParse((req.query as { institutionGroup?: string })?.institutionGroup);
     if (!group.success) return reply.code(400).send({ success: false, message: 'Invalid institution group' });
     return { success: true, data: await prisma.emailCampaign.findMany({
-    where: { institutionGroup: group.data },
+    where: { institutionGroup: group.data, status: { not: "ARCHIVED" } },
     orderBy: { id: 'desc' }, take: 100,
     select: { id: true, institutionGroup: true, name: true, subject: true, status: true, createdAt: true, updatedAt: true, _count: { select: { recipients: true } } },
   }) }; });
+  // Soft deletion preserves unsubscribe tokens and the worker's global attempt limit.
+  app.delete('/campaigns/history', async (req, reply) => {
+    const input = z.object({ institutionGroup: groupSchema, confirm: z.literal('DELETE_OLD_CAMPAIGNS') }).safeParse(req.body);
+    if (!input.success) return reply.code(400).send({ success: false, message: 'Select an institution group and confirm deletion.' });
+    const result = await prisma.emailCampaign.updateMany({
+      where: {
+        institutionGroup: input.data.institutionGroup,
+        status: { in: ['DRAFT', 'STOPPED', 'COMPLETED'] },
+        recipients: { none: { status: 'SENDING' } },
+      },
+      data: { status: 'ARCHIVED', nextAt: null },
+    });
+    return { success: true, deleted: result.count };
+  });
   app.post('/campaigns', async (req, reply) => {
     const parsed = draftSchema.extend({ institutionGroup: groupSchema.default("SCHOOL") }).safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ success: false, message: 'Invalid campaign fields' });
