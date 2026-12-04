@@ -28,21 +28,54 @@ async function notify(row: WebsiteEnquiry, kind: "client" | "team", to: string, 
   const where = client ? { id: row.id, clientEmailStatus: "PENDING" } : { id: row.id, teamEmailStatus: "PENDING" };
   const field = (status: string) => client ? { clientEmailStatus: status } : { teamEmailStatus: status };
   const claim = await prisma.websiteEnquiry.updateMany({ where, data: field("SENDING") });
-  if (!claim.count) return;
+  if (!claim.count) {
+    console.info("[Website Enquiry] Notification claim skipped", { enquiryId: row.id, kind });
+    return;
+  }
+  console.info("[Website Enquiry] Notification claimed", { enquiryId: row.id, kind });
   let status = "ACCEPTED";
   try {
     const result = await sendCrmEmail(to, subject, body, false, html(body));
     if (result && Array.isArray(result.accepted) && result.accepted.length === 0) status = "REVIEW";
-  } catch { status = "REVIEW"; }
+  } catch (error) {
+    status = "REVIEW";
+    console.error("[Website Enquiry] Provider error", { enquiryId: row.id, kind, ...notificationErrorDetails(error) });
+  }
   await prisma.websiteEnquiry.update({ where: { id: row.id }, data: field(status) });
+  console.info("[Website Enquiry] Notification finished", { enquiryId: row.id, kind, status });
+}
+
+// Avoid logging addresses, message bodies, credentials or raw provider responses.
+function notificationErrorDetails(error: unknown) {
+  const value = error && typeof error === "object" ? error as Record<string, unknown> : {};
+  const code = typeof value.code === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value.code) ? value.code : undefined;
+  const responseCode = typeof value.responseCode === "number" ? value.responseCode : undefined;
+  return { code, responseCode };
 }
 
 export async function sendWebsiteEnquiryEmails(row: WebsiteEnquiry, kind?: "client" | "team") {
       const jobs: Promise<void>[] = [];
       if ((!kind || kind === "client") && row.email) jobs.push(notify(row, "client", row.email, "Thank you for your interest in EduBridge ERP", `Dear ${row.contactName},\n\nWe received your enquiry for ${row.institutionName} about ${row.product}. Our team will contact you to discuss your requirements.\n\nVisit www.edubridgeerp.in to explore our solutions.`));
       const team = z.string().email().safeParse(process.env.WEBSITE_ENQUIRY_NOTIFICATION_EMAIL);
+      if (!kind || kind === "team") {
+        console.info("[Website Enquiry] Team notification configuration", {
+          enquiryId: row.id,
+          configured: !!process.env.WEBSITE_ENQUIRY_NOTIFICATION_EMAIL,
+          valid: team.success,
+          status: row.teamEmailStatus
+        });
+      }
       if ((!kind || kind === "team") && team.success) jobs.push(notify(row, "team", team.data, `New EduBridge website enquiry #${row.id}`, `Institution: ${row.institutionName}\nContact: ${row.contactName}\nEmail: ${row.email || "Not supplied"}\nPhone: ${row.phone || "Not supplied"}\nProduct: ${row.product}\nCRM lead ID: ${row.leadSchoolId}\nMessage: ${row.message || ""}`));
-      await Promise.allSettled(jobs);
+      const results = await Promise.allSettled(jobs);
+      results.forEach((result, index) => {
+        if (result.status === "rejected") {
+          console.error("[Website Enquiry] Notification job rejected", {
+            enquiryId: row.id,
+            job: index,
+            ...notificationErrorDetails(result.reason)
+          });
+        }
+      });
 }
 
 export default async function websiteEnquiryRoutes(app: FastifyInstance) {
