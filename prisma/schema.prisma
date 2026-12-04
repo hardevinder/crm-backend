@@ -598,6 +598,7 @@ model LeadSchool {
   importedBatchId Int?
   importBatch     LeadImportBatch? @relation(fields: [importedBatchId], references: [id], onDelete: SetNull)
 
+  websiteEnquiries   WebsiteEnquiry[]
   contactMethods     LeadContactMethod[]
   followUps          LeadFollowUp[]
   whatsappMessages   LeadWhatsappMessage[]
@@ -982,4 +983,30 @@ model MarketingEmailTemplate {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@map("marketing_email_templates")
+}
+
+model WebsiteEnquiry {
+  id                  Int      @id @default(autoincrement())
+  requestId           String   @unique @db.VarChar(36)
+  payloadHash         String   @db.Char(64)
+  leadSchoolId        Int?
+  leadSchool          LeadSchool? @relation(fields: [leadSchoolId], references: [id], onDelete: SetNull)
+  contactName         String   @db.VarChar(255)
+  institutionName     String   @db.VarChar(255)
+  institutionGroup    String   @db.VarChar(16)
+  state               String   @db.VarChar(100)
+  email               String?  @db.VarChar(255)
+  phone               String?  @db.VarChar(30)
+  product             String   @db.VarChar(255)
+  message             String?  @db.Text
+  sourcePage          String?  @db.VarChar(1024)
+  utmSource           String?  @db.VarChar(255)
+  utmCampaign         String?  @db.VarChar(255)
+  clientEmailStatus   String   @default("PENDING") @db.VarChar(20)
+  teamEmailStatus     String   @default("PENDING") @db.VarChar(20)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([leadSchoolId])
+  @@map("website_enquiries")
 }

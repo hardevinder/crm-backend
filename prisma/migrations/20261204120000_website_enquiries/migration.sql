@@ -1,0 +1,25 @@
+CREATE TABLE `website_enquiries` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `requestId` VARCHAR(36) NOT NULL,
+  `payloadHash` CHAR(64) NOT NULL,
+  `leadSchoolId` INTEGER NULL,
+  `contactName` VARCHAR(255) NOT NULL,
+  `institutionName` VARCHAR(255) NOT NULL,
+  `institutionGroup` VARCHAR(16) NOT NULL,
+  `state` VARCHAR(100) NOT NULL,
+  `email` VARCHAR(255) NULL,
+  `phone` VARCHAR(30) NULL,
+  `product` VARCHAR(255) NOT NULL,
+  `message` TEXT NULL,
+  `sourcePage` VARCHAR(1024) NULL,
+  `utmSource` VARCHAR(255) NULL,
+  `utmCampaign` VARCHAR(255) NULL,
+  `clientEmailStatus` VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  `teamEmailStatus` VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updatedAt` DATETIME(3) NOT NULL,
+  UNIQUE INDEX `website_enquiries_requestId_key` (`requestId`),
+  INDEX `website_enquiries_leadSchoolId_idx` (`leadSchoolId`),
+  PRIMARY KEY (`id`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+ALTER TABLE `website_enquiries` ADD CONSTRAINT `website_enquiries_leadSchoolId_fkey` FOREIGN KEY (`leadSchoolId`) REFERENCES `lead_schools`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;

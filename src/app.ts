@@ -1,5 +1,7 @@
 import { publicUnsubscribe, startMarketingWorker } from "./modules/email-marketing/queue.js";
 import Fastify from "fastify";
+import websiteEnquiryAdminRoutes from "./modules/website-enquiries/website-enquiry-admin.routes.js";
+import websiteEnquiryRoutes from "./modules/website-enquiries/website-enquiry.routes.js";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import staticPlugin from "@fastify/static";
@@ -113,6 +115,9 @@ export async function buildApp() {
       message: "Edubridge CRM API running",
     };
   });
+
+  await app.register(websiteEnquiryAdminRoutes, { prefix: "/api/crm/website-enquiries" });
+  await app.register(websiteEnquiryRoutes, { prefix: "/api/integrations" });
 
   await app.register(publicUnsubscribe, { prefix: "/marketing-unsubscribe" });
   startMarketingWorker(app);
