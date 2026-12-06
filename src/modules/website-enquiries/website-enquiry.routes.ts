@@ -6,6 +6,9 @@ import { prisma } from "../../config/prisma.js";
 import { normalizeName, normalizeState, normalizePhone } from "../lead-generation/lead.utils.js";
 import { sendCrmEmail } from "../settings/smtp.service.js";
 
+import { brandValues } from "../invoices/invoiceEmail.routes.js";
+import { renderHtml, subjectLine, substitute } from "../invoices/emailHtml.js";
+
 const text = (max: number) => z.string().trim().min(1).max(max);
 const input = z.object({
   requestId: z.string().uuid().transform(v => v.toLowerCase()),
@@ -35,7 +38,30 @@ async function notify(row: WebsiteEnquiry, kind: "client" | "team", to: string, 
   console.info("[Website Enquiry] Notification claimed", { enquiryId: row.id, kind });
   let status = "ACCEPTED";
   try {
-    const result = await sendCrmEmail(to, subject, body, false, html(body));
+    let emailSubject = subject, emailBody = body, emailHtml = html(body);
+    if (client) {
+      try {
+        const template = await prisma.emailTemplate.findFirst({
+          where: { category: "website_enquiry", active: true },
+          orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        });
+        if (template) {
+          const company = await prisma.companySetting.findFirst({ orderBy: { id: "asc" } });
+          const values = { ...brandValues(company), ...(template.logoUrl ? { logo_url: template.logoUrl } : {}),
+            contact_name: row.contactName, institution_name: row.institutionName,
+            institution_group: row.institutionGroup, product: row.product, enquiry_id: String(row.id) };
+          const renderedSubject = subjectLine(template.subject, values).trim();
+          const renderedBody = template.format === "html" ? body : substitute(template.body, values);
+          const renderedHtml = template.format === "html" ? renderHtml(template.body, values) : html(renderedBody);
+          if (renderedSubject && renderedHtml.trim()) {
+            emailSubject = renderedSubject; emailBody = renderedBody; emailHtml = renderedHtml;
+          }
+        }
+      } catch {
+        console.warn("[Website Enquiry] Template unavailable; using default", { enquiryId: row.id });
+      }
+    }
+    const result = await sendCrmEmail(to, emailSubject, emailBody, false, emailHtml);
     if (result && Array.isArray(result.accepted) && result.accepted.length === 0) status = "REVIEW";
   } catch (error) {
     status = "REVIEW";
