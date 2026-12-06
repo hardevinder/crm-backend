@@ -146,6 +146,7 @@ model Client {
   status ClientStatus @default(active)
 
   users         User[]
+  proposals     Proposal[]
   subscriptions ClientSubscription[]
   invoices      ClientInvoice[]
   payments      ClientPayment[]
@@ -1010,4 +1011,28 @@ model WebsiteEnquiry {
 
   @@index([leadSchoolId])
   @@map("website_enquiries")
+}
+
+model Proposal {
+  id Int @id @default(autoincrement())
+  reference String @unique @db.VarChar(40)
+  clientId Int?
+  client Client? @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  recipientName String @db.VarChar(200)
+  recipientEmail String @db.VarChar(254)
+  organization String @db.VarChar(200)
+  title String @db.VarChar(200)
+  scope String @db.Text
+  deliverables String @db.Text
+  timeline String @db.Text
+  paymentTerms String @db.Text
+  currency String @db.Char(3)
+  amount Decimal @db.Decimal(12, 2)
+  validUntil DateTime?
+  archived Boolean @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([clientId])
+  @@index([archived, createdAt])
+  @@map("proposals")
 }
