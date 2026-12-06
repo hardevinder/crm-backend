@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { Prisma, type WebsiteEnquiry } from "@prisma/client";
 import { z } from "zod";
@@ -19,6 +19,10 @@ const input = z.object({
   product: text(255), message: z.string().trim().max(4000).optional(),
   sourcePage: text(1024).optional(), utmSource: text(255).optional(), utmCampaign: text(255).optional(),
 }).strict().refine(v => !!(v.email || v.phone), { message: "Email or phone is required" });
+
+const newPublicReference = () => `EDB-${new Date().getUTCFullYear()}-${randomBytes(6).toString("hex").toUpperCase()}`;
+// Keep existing saved templates compatible, including the old # prefix.
+const referenceTemplate = (value: string) => value.replace(/#\s*(\{\{\s*(?:enquiry_id|enquiry_reference)\s*\}\})/g, "$1");
 
 const digest = (v: string) => createHash("sha256").update(v).digest();
 const escapeHtml = (v: string) => v.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c] || c));
@@ -49,10 +53,10 @@ async function notify(row: WebsiteEnquiry, kind: "client" | "team", to: string, 
           const company = await prisma.companySetting.findFirst({ orderBy: { id: "asc" } });
           const values = { ...brandValues(company), ...(template.logoUrl ? { logo_url: template.logoUrl } : {}),
             contact_name: row.contactName, institution_name: row.institutionName,
-            institution_group: row.institutionGroup, product: row.product, enquiry_id: String(row.id) };
-          const renderedSubject = subjectLine(template.subject, values).trim();
-          const renderedBody = template.format === "html" ? body : substitute(template.body, values);
-          const renderedHtml = template.format === "html" ? renderHtml(template.body, values) : html(renderedBody);
+            institution_group: row.institutionGroup, product: row.product, enquiry_id: row.publicReference, enquiry_reference: row.publicReference };
+          const renderedSubject = subjectLine(referenceTemplate(template.subject), values).trim();
+          const renderedBody = template.format === "html" ? body : substitute(referenceTemplate(template.body), values);
+          const renderedHtml = template.format === "html" ? renderHtml(referenceTemplate(template.body), values) : html(renderedBody);
           if (renderedSubject && renderedHtml.trim()) {
             emailSubject = renderedSubject; emailBody = renderedBody; emailHtml = renderedHtml;
           }
@@ -81,7 +85,7 @@ function notificationErrorDetails(error: unknown) {
 
 export async function sendWebsiteEnquiryEmails(row: WebsiteEnquiry, kind?: "client" | "team") {
       const jobs: Promise<void>[] = [];
-      if ((!kind || kind === "client") && row.email) jobs.push(notify(row, "client", row.email, "Thank you for your interest in EduBridge ERP", `Dear ${row.contactName},\n\nWe received your enquiry for ${row.institutionName} about ${row.product}. Our team will contact you to discuss your requirements.\n\nVisit www.edubridgeerp.in to explore our solutions.`));
+      if ((!kind || kind === "client") && row.email) jobs.push(notify(row, "client", row.email, "Thank you for your interest in EduBridge ERP", `Dear ${row.contactName},\n\nWe received your enquiry for ${row.institutionName} about ${row.product}. Our team will contact you to discuss your requirements.\n\nEnquiry Reference: ${row.publicReference}\n\nVisit www.edubridgeerp.in to explore our solutions.`));
       const team = z.string().email().safeParse(process.env.WEBSITE_ENQUIRY_NOTIFICATION_EMAIL);
       if (!kind || kind === "team") {
         console.info("[Website Enquiry] Team notification configuration", {
@@ -91,7 +95,7 @@ export async function sendWebsiteEnquiryEmails(row: WebsiteEnquiry, kind?: "clie
           status: row.teamEmailStatus
         });
       }
-      if ((!kind || kind === "team") && team.success) jobs.push(notify(row, "team", team.data, `New EduBridge website enquiry #${row.id}`, `Institution: ${row.institutionName}\nContact: ${row.contactName}\nEmail: ${row.email || "Not supplied"}\nPhone: ${row.phone || "Not supplied"}\nProduct: ${row.product}\nCRM lead ID: ${row.leadSchoolId}\nMessage: ${row.message || ""}`));
+      if ((!kind || kind === "team") && team.success) jobs.push(notify(row, "team", team.data, `New EduBridge website enquiry ${row.publicReference}`, `Institution: ${row.institutionName}\nContact: ${row.contactName}\nEmail: ${row.email || "Not supplied"}\nPhone: ${row.phone || "Not supplied"}\nProduct: ${row.product}\nCRM lead ID: ${row.leadSchoolId}\nMessage: ${row.message || ""}`));
       const results = await Promise.allSettled(jobs);
       results.forEach((result, index) => {
         if (result.status === "rejected") {
@@ -136,10 +140,10 @@ export default async function websiteEnquiryRoutes(app: FastifyInstance) {
           if (lead.deletedAt) throw new Error("DELETED_LEAD");
           // Do not add new contact details to marketing contact lists for existing leads.
           // The enquiry record and follow-up retain the visitor's details separately.
-          const saved = await tx.websiteEnquiry.create({ data: { ...v, payloadHash, leadSchoolId: lead.id,
+          const saved = await tx.websiteEnquiry.create({ data: { ...v, payloadHash, leadSchoolId: lead.id, publicReference: newPublicReference(),
             clientEmailStatus: v.email ? "PENDING" : "SKIPPED" } });
           await tx.leadFollowUp.create({ data: { leadSchoolId: lead.id, followUpType: "NOTE",
-            remarks: `Website enquiry #${saved.id}\nContact: ${v.contactName}\nEmail: ${v.email || "Not supplied"}\nPhone: ${v.phone || "Not supplied"}\nProduct: ${v.product}\n${v.message || ""}`,
+            remarks: `Website enquiry ${saved.publicReference}\nContact: ${v.contactName}\nEmail: ${v.email || "Not supplied"}\nPhone: ${v.phone || "Not supplied"}\nProduct: ${v.product}\n${v.message || ""}`,
             nextFollowUpAt: new Date() } });
           return { row: saved, created: true };
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
@@ -158,6 +162,6 @@ export default async function websiteEnquiryRoutes(app: FastifyInstance) {
       await sendWebsiteEnquiryEmails(row);
     }
     const current = await prisma.websiteEnquiry.findUniqueOrThrow({ where: { id: row.id } });
-    return reply.code(created ? 201 : 200).send({ success: true, enquiryId: current.id, leadId: current.leadSchoolId, clientEmailStatus: current.clientEmailStatus, teamEmailStatus: current.teamEmailStatus });
+    return reply.code(created ? 201 : 200).send({ success: true, enquiryId: current.id, publicReference: current.publicReference, leadId: current.leadSchoolId, clientEmailStatus: current.clientEmailStatus, teamEmailStatus: current.teamEmailStatus });
   });
 }

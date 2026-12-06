@@ -987,6 +987,7 @@ model MarketingEmailTemplate {
 
 model WebsiteEnquiry {
   id                  Int      @id @default(autoincrement())
+  publicReference     String   @unique @db.VarChar(32)
   requestId           String   @unique @db.VarChar(36)
   payloadHash         String   @db.Char(64)
   leadSchoolId        Int?

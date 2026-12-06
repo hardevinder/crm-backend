@@ -15,7 +15,7 @@ const query = z.object({
   until: z.string().datetime({ offset: true }).optional(),
 });
 const idSchema = z.coerce.number().int().positive().max(2147483647);
-const select = { id: true, leadSchoolId: true, contactName: true, institutionName: true,
+const select = { id: true, publicReference: true, leadSchoolId: true, contactName: true, institutionName: true,
   institutionGroup: true, state: true, email: true, phone: true, product: true, message: true,
   sourcePage: true, utmSource: true, utmCampaign: true, clientEmailStatus: true, teamEmailStatus: true,
   createdAt: true, updatedAt: true } as const;
@@ -34,7 +34,7 @@ export default async function websiteEnquiryAdminRoutes(app: FastifyInstance) {
       institutionGroup: q.group, product: q.product ? { contains: q.product } : undefined,
       clientEmailStatus: q.clientStatus, teamEmailStatus: q.teamStatus,
       createdAt: q.from || q.until ? { gte: q.from ? new Date(q.from) : undefined, lt: q.until ? new Date(q.until) : undefined } : undefined,
-      OR: q.search ? [ { institutionName: { contains: q.search } }, { contactName: { contains: q.search } },
+      OR: q.search ? [ { publicReference: { contains: q.search } }, { institutionName: { contains: q.search } }, { contactName: { contains: q.search } },
         { email: { contains: q.search } }, { phone: { contains: q.search } }, { utmCampaign: { contains: q.search } } ] : undefined,
     };
     // Dashboard business day is IST, independent of the server timezone.
