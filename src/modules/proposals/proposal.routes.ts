@@ -4,8 +4,12 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../../config/prisma.js";
 
+import { renderProposal } from "./proposal.template.js";
+
 const text = (max: number) => z.string().trim().min(1).max(max);
 const idSchema = z.coerce.number().int().positive().max(2147483647);
+const money = z.string().regex(/^\d{1,10}(\.\d{1,2})?$/);
+const cents = (s: string) => { const [a,b=""] = s.split("."); return Number(a)*100 + Number(b.padEnd(2,"0")); };
 const input = z.object({
   clientId: idSchema.nullable(), recipientName: text(200),
   recipientEmail: z.string().trim().max(254).email(), organization: text(200), title: text(200),
@@ -14,7 +18,15 @@ const input = z.object({
   currency: z.enum(["INR", "GBP", "USD", "EUR"]),
   amount: z.string().regex(/^\d{1,10}(\.\d{1,2})?$/),
   validUntil: z.iso.date().nullable(),
-}).strict();
+  overview: z.string().max(12000).default(""), terms: z.string().max(12000).default(""),
+  templateHtml: z.string().max(50000).default(""),
+  pricingItems: z.array(z.object({ description: text(500), amount: money }).strict()).max(50).default([]),
+  milestones: z.array(z.object({ title: text(200), duration: text(100), amount: money }).strict()).max(50).default([]),
+}).strict().superRefine((p,ctx) => {
+  for (const key of ["pricingItems","milestones"] as const) {
+    if (p[key].length && p[key].reduce((n,row)=>n+cents(row.amount),0)!==cents(p.amount)) ctx.addIssue({code:"custom",path:[key],message:`${key} must add up to the quoted amount`});
+  }
+});
 const filters = z.object({ search: z.string().trim().max(200).default(""),
   archived: z.enum(["true", "false"]).default("false"),
   page: z.coerce.number().int().min(1).max(100000).default(1) });
@@ -37,9 +49,21 @@ export default async function proposalRoutes(app: FastifyInstance) {
     const [data, total] = await prisma.$transaction([prisma.proposal.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (q.page - 1) * 20, take: 20 }), prisma.proposal.count({ where })]);
     return { success: true, data, total, page: q.page, pageSize: 20 };
   });
+  app.post("/preview", async (req, reply) => {
+    const parsed = input.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({message: "Invalid proposal or totals", issues: parsed.error.issues});
+    return { success: true, html: await renderProposal(parsed.data, "DRAFT PREVIEW") };
+  });
+  app.get<{Params:{id:string}}>("/:id/preview", async (req,reply) => {
+    const id=idSchema.safeParse(req.params.id);
+    if(!id.success) return reply.code(400).send({message:"Invalid proposal ID"});
+    const p=await prisma.proposal.findUnique({where:{id:id.data}});
+    if(!p) return reply.code(404).send({message:"Proposal not found"});
+    return {success:true,html:await renderProposal({...p,overview:p.overview||"",terms:p.terms||"",templateHtml:p.templateHtml||""},p.reference)};
+  });
   app.post("/", async (req, reply) => {
     const parsed = input.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ message: "Invalid proposal fields", issues: parsed.error.issues });
+    if (!parsed.success) return reply.code(400).send({ message: parsed.error.issues[0]?.message || "Invalid proposal fields", issues: parsed.error.issues });
     const p = parsed.data;
     if (p.clientId !== null && !(await prisma.client.findUnique({ where: { id: p.clientId }, select: { id: true } }))) return reply.code(400).send({ message: "Client not found" });
     const reference = `PROP-${new Date().getUTCFullYear()}-${randomBytes(8).toString("hex").toUpperCase()}`;

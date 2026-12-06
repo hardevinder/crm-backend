@@ -1029,6 +1029,11 @@ model Proposal {
   currency String @db.Char(3)
   amount Decimal @db.Decimal(12, 2)
   validUntil DateTime?
+  overview String? @db.Text
+  terms String? @db.Text
+  templateHtml String? @db.MediumText
+  pricingItems Json?
+  milestones Json?
   archived Boolean @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
