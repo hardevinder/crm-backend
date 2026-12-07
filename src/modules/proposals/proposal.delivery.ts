@@ -2,7 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { prisma } from "../../config/prisma.js";
-import { sendCrmEmail } from "../settings/smtp.service.js";
+import { readFile, stat } from "node:fs/promises";
+import path from "node:path";
+import { sendCrmEmail, type EmailAttachment } from "../settings/smtp.service.js";
 import { renderProposal } from "./proposal.template.js";
 import { proposalPdfFilename, renderProposalPdf } from "./proposal.pdf.js";
 
@@ -24,10 +26,27 @@ async function context(id:number) {
   const p = await prisma.proposal.findFirst({where:{id,archived:false}});
   if (!p) return null;
   const company = await prisma.companySetting.findFirst({orderBy:{id:"asc"}});
-  return { p, values:{client_name:p.recipientName,organization:p.organization,project_title:p.title,proposal_reference:p.reference,company_name:company?.companyName||"EduBridge ERP",total_amount:`${p.currency} ${p.amount.toFixed(2)}`,valid_until:p.validUntil?.toISOString().slice(0,10)||"Not specified"} };
+  return { p, company, values:{client_name:p.recipientName,organization:p.organization,project_title:p.title,proposal_reference:p.reference,company_name:company?.companyName||"EduBridge ERP",total_amount:`${p.currency} ${Number(p.amount.toFixed(2)).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2})}`,valid_until:p.validUntil?.toISOString().slice(0,10)||"Not specified"} };
 }
 function render(value:string, vars:Record<string,string>) { return value.replace(/\{\{([a-z_]+)\}\}/g, (match,key:string)=>vars[key] ?? match); }
-function emailHtml(body:string, link:string) { return `<div style="font-family:Arial,sans-serif;color:#25364b;max-width:640px;margin:auto"><div style="background:#0f172a;color:white;padding:20px;border-bottom:4px solid #f59e0b;font-size:19px;font-weight:bold">Commercial proposal</div><div style="padding:22px;border:1px solid #e2e8f0"><div style="line-height:1.6">${esc(body).replace(/\r?\n/g,"<br>")}</div><p style="margin:24px 0"><a href="${esc(link)}" style="background:#0f172a;color:white;padding:12px 20px;text-decoration:none;border-radius:5px">View proposal online</a></p><p style="font-size:12px;color:#64748b">A PDF copy is attached. The private link expires and should not be forwarded.</p></div></div>`; }
+async function emailLogo(url: string | null | undefined): Promise<EmailAttachment | undefined> {
+  const match = /^\/uploads\/branding\/([\w.-]+\.(png|jpe?g))$/i.exec(url || "");
+  if (!match) return undefined;
+  try {
+    const file = path.join(process.cwd(), "uploads", "branding", match[1]);
+    if ((await stat(file)).size > 200000) return undefined;
+    const content = await readFile(file);
+    const png = match[2].toLowerCase() === "png";
+    if (!(png ? content.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) : content[0]===255 && content[1]===216)) return undefined;
+    return {filename: png ? "company-logo.png" : "company-logo.jpg", content, contentType: png ? "image/png" : "image/jpeg", cid: "proposal-logo@edubridgeerp.in"};
+  } catch { return undefined; }
+}
+type EmailContext = NonNullable<Awaited<ReturnType<typeof context>>>;
+function emailHtml(body:string, link:string, c:EmailContext, logo?:EmailAttachment, preview=false) {
+  const v=c.values;
+  const brand=logo ? `<img src="${preview ? `data:${logo.contentType};base64,${logo.content.toString("base64")}` : `cid:${logo.cid}`}" alt="${esc(v.company_name)}" width="180" style="display:block;width:180px;max-width:100%;height:auto;border:0">` : `<strong style="font-size:22px;color:#102445">${esc(v.company_name)}</strong>`;
+  return `<div style="font-family:Arial,Helvetica,sans-serif;color:#334155;background:#f1f5f9;padding:16px 8px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px;margin:auto;background:#ffffff;border:1px solid #dbe3ed;border-collapse:collapse"><tr><td style="padding:20px 24px;background:#ffffff">${brand}</td></tr><tr><td style="background:#102445;color:#ffffff;padding:24px;border-bottom:4px solid #f59e0b"><div style="font-size:11px;color:#bfdbfe;font-weight:bold;letter-spacing:1px">PRIVATE &amp; CONFIDENTIAL</div><h1 style="font-size:24px;margin:10px 0">Commercial Proposal</h1><div style="font-size:16px;line-height:1.5">${esc(v.project_title)}</div></td></tr><tr><td style="padding:24px"><div style="font-size:14px;line-height:1.7">${esc(body).replace(/\r?\n/g,"<br>")}</div><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#eff6ff;margin:20px 0;border-collapse:collapse"><tr><td style="padding:16px"><div style="font-size:11px;color:#475569">PROJECT INVESTMENT</div><strong style="font-size:22px;color:#102445">${esc(v.total_amount)}</strong></td><td style="padding:16px"><div style="font-size:11px;color:#475569">VALID UNTIL</div><strong style="color:#102445">${esc(v.valid_until)}</strong></td></tr></table><p style="font-size:12px;color:#64748b">Reference: ${esc(v.proposal_reference)}</p><p style="margin:24px 0"><a href="${esc(link)}" style="display:inline-block;background:#102445;color:#ffffff;padding:13px 22px;text-decoration:none;border-radius:5px;font-weight:bold">View Commercial Proposal</a></p><p style="font-size:12px;color:#64748b;line-height:1.6">A PDF copy is attached. The private link expires and should not be forwarded.</p></td></tr><tr><td style="background:#102445;color:#e2e8f0;text-align:center;padding:20px;font-size:12px;line-height:1.7"><strong style="font-size:16px;color:#ffffff">${esc(v.company_name)}</strong><br>Building Technology. Empowering Businesses.<br>${esc(c.company?.email || "")}<br>${esc(c.company?.website || "")}</td></tr></table></div>`;
+}
 function ready(sendReadyProposalInput: { safeParse: (value: unknown) => {success:true;data:unknown}|{success:false;error:{issues:{message:string}[]}} }, p:NonNullable<Awaited<ReturnType<typeof context>>>["p"]) {
   return sendReadyProposalInput.safeParse({clientId:p.clientId,recipientName:p.recipientName,recipientEmail:p.recipientEmail,organization:p.organization,title:p.title,scope:p.scope,deliverables:p.deliverables,timeline:p.timeline,paymentTerms:p.paymentTerms,currency:p.currency,amount:p.amount.toFixed(2),validUntil:p.validUntil?.toISOString().slice(0,10)||null,overview:p.overview||"",terms:p.terms||"",templateHtml:p.templateHtml||"",pricingItems:p.pricingItems??[],milestones:p.milestones??[]});
 }
@@ -44,7 +63,7 @@ export function registerProposalDelivery(app:FastifyInstance, sendReadyProposalI
     const c=await context(id.data); if(!c)return reply.code(404).send({message:"Active proposal not found"});
     if(c.p.updatedAt.toISOString()!==body.data.updatedAt)return reply.code(409).send({message:"Proposal changed; reopen composer"});
     const subject=render(body.data.subject,c.values).replace(/[\r\n]/g," ").slice(0,191), text=render(body.data.body,c.values);
-    return {data:{subject,text,html:emailHtml(text,baseUrl()+"#PREVIEW_ONLY"),attachment:proposalPdfFilename(c.p.title,c.p.reference)}};
+    return {data:{subject,text,html:emailHtml(text,baseUrl()+"#PREVIEW_ONLY",c,await emailLogo(c.company?.logoUrl),true),attachment:proposalPdfFilename(c.p.title,c.p.reference)}};
   });
   app.get<{Params:{id:string}}>("/:id/email-history",async(req,reply)=>{
     const id=idSchema.safeParse(req.params.id); if(!id.success)return reply.code(400).send({message:"Invalid ID"});
@@ -77,7 +96,7 @@ export function registerProposalDelivery(app:FastifyInstance, sendReadyProposalI
     let historyId:number;
     try { const h=await prisma.proposalEmailHistory.create({data:{proposalId:id.data,requestKey:body.requestKey,tokenHash:hash(token),recipient:body.to,subject,status:"pending",snapshotHtml,proposalUpdatedAt:c.p.updatedAt,sentBy:req.user.id,expiresAt},select:{id:true}});historyId=h.id; }
     catch(err) { if((err as {code?:string}).code==="P2002")return reply.code(409).send({message:"Request already recorded. Check history before resending."});throw err; }
-    try { await sendCrmEmail(body.to,subject,text+"\n\nView proposal: "+link,false,emailHtml(text,link),{filename:proposalPdfFilename(c.p.title,c.p.reference),content:pdf}); }
+    try { const logo=await emailLogo(c.company?.logoUrl); await sendCrmEmail(body.to,subject,text+"\n\nView proposal: "+link,false,emailHtml(text,link,c,logo),{filename:proposalPdfFilename(c.p.title,c.p.reference),content:pdf},logo); }
     catch { await prisma.proposalEmailHistory.update({where:{id:historyId},data:{status:"unknown"}});req.log.warn("Proposal email provider acceptance unknown");return reply.code(502).send({message:"Email acceptance unknown. Check recipient inbox and history before resending."}); }
     await prisma.proposalEmailHistory.update({where:{id:historyId},data:{status:"sent",sentAt:new Date()}});
     return {success:true,message:"Email accepted by provider"};
