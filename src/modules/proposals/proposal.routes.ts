@@ -7,6 +7,8 @@ import { prisma } from "../../config/prisma.js";
 import { renderProposal } from "./proposal.template.js";
 import { PdfBusyError, proposalPdfFilename, renderProposalPdf } from "./proposal.pdf.js";
 
+import { registerProposalDelivery, historyFields } from "./proposal.delivery.js";
+
 const text = (max: number) => z.string().trim().min(1).max(max);
 const idSchema = z.coerce.number().int().positive().max(2147483647);
 const money = z.string().regex(/^\d{1,10}(\.\d{1,2})?$/);
@@ -42,6 +44,7 @@ export default async function proposalRoutes(app: FastifyInstance) {
     if (!user || user.status !== "active" || !["admin", "superadmin"].includes(user.role)) return reply.code(403).send({ message: "Forbidden" });
   });
   app.addHook("onSend", async (_req, reply, payload) => { reply.header("Cache-Control", "no-store"); return payload; });
+  registerProposalDelivery(app, sendReadyProposalInput);
   app.get("/", async (req, reply) => {
     const parsed = filters.safeParse(req.query);
     if (!parsed.success) return reply.code(400).send({ message: "Invalid filters" });
@@ -49,7 +52,7 @@ export default async function proposalRoutes(app: FastifyInstance) {
     const where: Prisma.ProposalWhereInput = { archived: q.archived === "true", OR: q.search ? [
       { reference: { contains: q.search } }, { title: { contains: q.search } }, { organization: { contains: q.search } }, { recipientName: { contains: q.search } },
     ] : undefined };
-    const [data, total] = await prisma.$transaction([prisma.proposal.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (q.page - 1) * 20, take: 20 }), prisma.proposal.count({ where })]);
+    const [data, total] = await prisma.$transaction([prisma.proposal.findMany({ where, include:{emailHistory:{where:{status:{in:["sent","unknown"]}},orderBy:{id:"desc"},take:1,select:historyFields}}, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (q.page - 1) * 20, take: 20 }), prisma.proposal.count({ where })]);
     return { success: true, data, total, page: q.page, pageSize: 20 };
   });
   app.post("/preview", async (req, reply) => {

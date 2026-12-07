@@ -1,0 +1,22 @@
+CREATE TABLE `proposal_email_history` (
+  `id` INTEGER NOT NULL AUTO_INCREMENT,
+  `proposalId` INTEGER NOT NULL,
+  `requestKey` VARCHAR(36) NOT NULL,
+  `tokenHash` CHAR(64) NOT NULL,
+  `recipient` VARCHAR(254) NOT NULL,
+  `subject` VARCHAR(191) NOT NULL,
+  `status` VARCHAR(20) NOT NULL,
+  `snapshotHtml` LONGTEXT NOT NULL,
+  `proposalUpdatedAt` DATETIME(3) NOT NULL,
+  `sentBy` INTEGER NOT NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `sentAt` DATETIME(3) NULL,
+  `viewedAt` DATETIME(3) NULL,
+  `expiresAt` DATETIME(3) NOT NULL,
+  `revokedAt` DATETIME(3) NULL,
+  UNIQUE INDEX `proposal_email_history_requestKey_key` (`requestKey`),
+  UNIQUE INDEX `proposal_email_history_tokenHash_key` (`tokenHash`),
+  INDEX `proposal_email_history_proposalId_createdAt_idx` (`proposalId`, `createdAt`),
+  PRIMARY KEY (`id`),
+  CONSTRAINT `proposal_email_history_proposalId_fkey` FOREIGN KEY (`proposalId`) REFERENCES `proposals` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

@@ -1038,6 +1038,28 @@ model Proposal {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([clientId])
+  emailHistory ProposalEmailHistory[]
   @@index([archived, createdAt])
   @@map("proposals")
+}
+
+model ProposalEmailHistory {
+  id Int @id @default(autoincrement())
+  proposalId Int
+  proposal Proposal @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  requestKey String @unique @db.VarChar(36)
+  tokenHash String @unique @db.Char(64)
+  recipient String @db.VarChar(254)
+  subject String @db.VarChar(191)
+  status String @db.VarChar(20)
+  snapshotHtml String @db.LongText
+  proposalUpdatedAt DateTime
+  sentBy Int
+  createdAt DateTime @default(now())
+  sentAt DateTime?
+  viewedAt DateTime?
+  expiresAt DateTime
+  revokedAt DateTime?
+  @@index([proposalId, createdAt])
+  @@map("proposal_email_history")
 }
