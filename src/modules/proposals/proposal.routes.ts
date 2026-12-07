@@ -22,7 +22,9 @@ const input = z.object({
   templateHtml: z.string().max(50000).default(""),
   pricingItems: z.array(z.object({ description: text(500), amount: money }).strict()).max(50).default([]),
   milestones: z.array(z.object({ title: text(200), duration: text(100), amount: money }).strict()).max(50).default([]),
-}).strict().superRefine((p,ctx) => {
+}).strict();
+// Use this schema when implementing the client-send/approval endpoint.
+export const sendReadyProposalInput = input.superRefine((p,ctx) => {
   for (const key of ["pricingItems","milestones"] as const) {
     if (p[key].length && p[key].reduce((n,row)=>n+cents(row.amount),0)!==cents(p.amount)) ctx.addIssue({code:"custom",path:[key],message:`${key} must add up to the quoted amount`});
   }
