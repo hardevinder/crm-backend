@@ -17,7 +17,8 @@ const defaultBody = "Hi {{client_name}},\n\nPlease find attached our commercial 
 function baseUrl() {
   const url = new URL(process.env.PROPOSAL_PUBLIC_BASE_URL || "https://api-crm.edubridgeerp.in");
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname !== "/") throw new Error("PROPOSAL_PUBLIC_BASE_URL must be an HTTPS origin");
-  return url.origin + "/api/proposal-view";
+  // The CRM host proxies this public path to the same API handler.
+  return url.origin + (url.hostname === "crm.edubridgeerp.in" ? "/proposal-view" : "/api/proposal-view");
 }
 async function context(id:number) {
   const p = await prisma.proposal.findFirst({where:{id,archived:false}});
@@ -86,16 +87,44 @@ export function registerProposalDelivery(app:FastifyInstance, sendReadyProposalI
 // Public capability link. Fragment stays out of server request URLs and referrers.
 export async function publicProposalRoutes(app:FastifyInstance) {
   app.addHook("onSend",async(_req,reply,payload)=>{reply.header("Cache-Control","no-store").header("Referrer-Policy","no-referrer").header("X-Content-Type-Options","nosniff").header("X-Frame-Options","DENY");return payload;});
+  const tokenInput=z.object({token:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+  async function lookup(token:string) {
+    const h=await prisma.proposalEmailHistory.findUnique({where:{tokenHash:hash(token)},select:{id:true,status:true,subject:true,expiresAt:true,revokedAt:true,snapshotHtml:true,proposal:{select:{archived:true,reference:true}}}});
+    return !h||h.revokedAt||h.expiresAt<=new Date()||h.proposal.archived||!["sent","unknown"].includes(h.status)?null:h;
+  }
   app.get("/",async(_req,reply)=>{
     const nonce=randomBytes(18).toString("base64");
-    return reply.header("Content-Security-Policy",`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self' about:; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`).type("text/html; charset=utf-8").send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Private proposal | EduBridge ERP</title><style>body{font:16px Arial;color:#0f172a;background:#f1f5f9;margin:0;padding:24px}main{max-width:1000px;margin:auto;background:white;padding:24px;border-top:4px solid #f59e0b}button{background:#0f172a;color:white;padding:12px 20px;border:0;border-radius:5px;cursor:pointer}iframe{width:100%;height:85vh;border:0}</style></head><body><main><h1>Private commercial proposal</h1><p id="message">Open the proposal using your private link.</p><button id="open">View proposal</button><div id="document"></div></main><script nonce="${nonce}">const token=location.hash.slice(1);history.replaceState(null,'',location.pathname);const button=document.getElementById('open'), message=document.getElementById('message');button.addEventListener('click',async()=>{button.disabled=true;try{const response=await fetch(location.pathname.replace(/\/$/,'')+'/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token}),cache:'no-store'});if(!response.ok)throw Error();const data=await response.json();const frame=document.createElement('iframe');frame.setAttribute('sandbox','');frame.title='Commercial proposal';frame.srcdoc=data.html;document.getElementById('document').replaceChildren(frame);message.textContent='This is a private copy of the proposal sent to you.';button.hidden=true;}catch{message.textContent='This link is invalid, expired or unavailable. Please contact EduBridge ERP.';button.disabled=false;}});</script></body></html>`);
+    return reply.header("Content-Security-Policy",`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self' about:; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`).type("text/html; charset=utf-8").send(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Proposal portal | EduBridge ERP</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef2f7;color:#142238;font:16px/1.6 Arial,sans-serif}header{background:#0f172a;color:white;border-bottom:4px solid #f59e0b}header .wrap{display:flex;align-items:center;justify-content:space-between;padding:18px 24px;gap:16px}.wrap{max-width:1120px;margin:auto}.brand{font-size:22px;font-weight:700;letter-spacing:.2px}.brand span{color:#fbbf24}.tag{font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#cbd5e1}main{padding:44px 24px}.card{background:white;border:1px solid #dce4ed;border-radius:16px;padding:36px;box-shadow:0 12px 38px #0f172a0d}.intro{max-width:700px;margin:auto}.eyebrow{color:#946000;font-size:12px;letter-spacing:1.4px;font-weight:700;text-transform:uppercase}h1{font-size:clamp(26px,4vw,38px);line-height:1.2;margin:12px 0}p{margin:12px 0;color:#475569}.actions{display:flex;gap:12px;flex-wrap:wrap;margin:24px 0 10px}button{font:inherit;font-weight:700;border:1px solid #0f172a;border-radius:8px;background:#0f172a;color:white;padding:12px 20px;cursor:pointer}button.secondary{background:white;color:#0f172a}button:disabled{opacity:.55;cursor:wait}button:focus-visible{outline:3px solid #f59e0b;outline-offset:3px}.note{font-size:13px;color:#64748b}.notice{background:#f1f5f9;padding:14px 18px;border-radius:8px;font-size:14px}iframe{display:block;width:100%;height:78vh;min-height:440px;border:1px solid #dce4ed;border-radius:8px;background:white;margin-top:22px}footer{text-align:center;padding:0 24px 36px;font-size:13px;color:#64748b}footer a{color:#334155} [hidden]{display:none!important}@media(max-width:600px){main{padding:24px 12px}.card{padding:20px}header .wrap{padding:14px}.tag{font-size:10px}iframe{height:75vh;min-height:350px}.actions button{width:100%}}
+</style></head><body><header><div class="wrap"><div class="brand">EduBridge <span>ERP</span></div><div class="tag">Client proposal portal</div></div></header>
+<main class="wrap"><section class="card intro" id="card"><div class="eyebrow">Private &amp; confidential</div><h1 id="heading">Your commercial proposal</h1><p id="message" role="status" aria-live="polite">Welcome. Review the project scope, investment and payment schedule prepared for you by EduBridge ERP.</p><div class="actions"><button id="open" type="button">View proposal</button><button id="download" class="secondary" type="button" hidden>Download PDF</button></div><p class="note" id="note">No account is required. This private link is intended only for its recipient.</p><div id="details" class="notice" hidden></div><div id="document"></div></section></main><footer>EduBridge ERP &middot; Confidential client communication<br><a href="mailto:info@edubridgeerp.in">Contact our team</a></footer>
+<script nonce="${nonce}">
+const token=location.hash.slice(1);history.replaceState(null,'',location.pathname);const endpoint=location.pathname.replace(/\\/$/,'');const openButton=document.getElementById('open'),downloadButton=document.getElementById('download'),message=document.getElementById('message');let filename='EduBridge-Proposal.pdf';
+const request=path=>fetch(endpoint+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token}),cache:'no-store',credentials:'omit'});
+if(!/^[a-f0-9]{64}$/.test(token)){openButton.disabled=true;message.textContent='Please reopen the original private link from your email.';}
+openButton.addEventListener('click',async()=>{openButton.disabled=true;message.textContent='Opening your proposal…';try{const response=await request('/open');if(!response.ok)throw Error();const data=await response.json();const frame=document.createElement('iframe');frame.setAttribute('sandbox','');frame.title='Commercial proposal';frame.srcdoc=data.html;document.getElementById('document').replaceChildren(frame);document.getElementById('card').classList.remove('intro');document.getElementById('heading').textContent=data.subject||'Your commercial proposal';const details=document.getElementById('details');details.textContent='Reference: '+data.reference+'  •  Link expires: '+new Date(data.expiresAt).toLocaleDateString();details.hidden=false;filename=data.filename||filename;message.textContent='Review the private copy of the proposal below, or download it as a PDF.';openButton.hidden=true;downloadButton.hidden=false;}catch{message.textContent='This link is invalid, expired or unavailable. Please contact EduBridge ERP.';openButton.disabled=false;}});
+downloadButton.addEventListener('click',async()=>{downloadButton.disabled=true;message.textContent='Preparing your PDF…';try{const response=await request('/pdf');if(!response.ok)throw Error();const blob=await response.blob();if(blob.type!=='application/pdf')throw Error();const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);message.textContent='Your PDF is ready.';}catch{message.textContent='PDF unavailable. Please retry or use the attachment in your email.';}finally{downloadButton.disabled=false;}});
+</script></body></html>`);
   });
   app.post("/open",async(req,reply)=>{
-    const body=z.object({token:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(req.body);
+    const body=tokenInput.safeParse(req.body);
     if(!body.success)return reply.code(404).send({message:"Proposal unavailable"});
-    const h=await prisma.proposalEmailHistory.findUnique({where:{tokenHash:hash(body.data.token)},select:{id:true,status:true,expiresAt:true,revokedAt:true,snapshotHtml:true,proposal:{select:{archived:true}}}});
-    if(!h||h.revokedAt||h.expiresAt<=new Date()||h.proposal.archived||!["sent","unknown"].includes(h.status))return reply.code(404).send({message:"Proposal unavailable"});
+    const h=await lookup(body.data.token);
+    if(!h)return reply.code(404).send({message:"Proposal unavailable"});
     await prisma.proposalEmailHistory.updateMany({where:{id:h.id,viewedAt:null},data:{viewedAt:new Date()}});
-    return {html:h.snapshotHtml};
+    return {html:h.snapshotHtml,subject:h.subject,reference:h.proposal.reference,expiresAt:h.expiresAt,filename:proposalPdfFilename("Proposal",h.proposal.reference)};
+  });
+  app.post("/pdf",async(req,reply)=>{
+    const body=tokenInput.safeParse(req.body);
+    if(!body.success)return reply.code(404).send({message:"Proposal unavailable"});
+    const h=await lookup(body.data.token);
+    if(!h)return reply.code(404).send({message:"Proposal unavailable"});
+    try {
+      const pdf=await renderProposalPdf(h.snapshotHtml);
+      if(!await lookup(body.data.token))return reply.code(404).send({message:"Proposal unavailable"});
+      return reply.type("application/pdf").header("Content-Disposition",`attachment; filename="${proposalPdfFilename("Proposal",h.proposal.reference)}"`).send(pdf);
+    } catch {return reply.code(503).send({message:"PDF temporarily unavailable"});}
   });
 }
