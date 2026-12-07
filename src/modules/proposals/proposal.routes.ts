@@ -5,6 +5,7 @@ import { z } from "zod";
 import { prisma } from "../../config/prisma.js";
 
 import { renderProposal } from "./proposal.template.js";
+import { PdfBusyError, proposalPdfFilename, renderProposalPdf } from "./proposal.pdf.js";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const idSchema = z.coerce.number().int().positive().max(2147483647);
@@ -62,6 +63,24 @@ export default async function proposalRoutes(app: FastifyInstance) {
     const p=await prisma.proposal.findUnique({where:{id:id.data}});
     if(!p) return reply.code(404).send({message:"Proposal not found"});
     return {success:true,html:await renderProposal({...p,overview:p.overview||"",terms:p.terms||"",templateHtml:p.templateHtml||""},p.reference)};
+  });
+  app.get<{Params:{id:string}}>("/:id/pdf", async (req, reply) => {
+    const id = idSchema.safeParse(req.params.id);
+    if (!id.success) return reply.code(400).send({message:"Invalid proposal ID"});
+    const p = await prisma.proposal.findUnique({where:{id:id.data}});
+    if (!p) return reply.code(404).send({message:"Proposal not found"});
+    try {
+      const html = await renderProposal({...p,overview:p.overview||"",terms:p.terms||"",templateHtml:p.templateHtml||""},p.reference);
+      const pdf = await renderProposalPdf(html);
+      return reply.type("application/pdf")
+        .header("Content-Disposition", `attachment; filename="${proposalPdfFilename(p.title,p.reference)}"`)
+        .header("X-Content-Type-Options", "nosniff")
+        .send(pdf);
+    } catch (err) {
+      if (err instanceof PdfBusyError) return reply.code(503).send({message:err.message});
+      req.log.error({err}, "Proposal PDF generation failed");
+      return reply.code(500).send({message:"PDF generation failed. Please check the server Chromium configuration."});
+    }
   });
   app.post("/", async (req, reply) => {
     const parsed = input.safeParse(req.body);
